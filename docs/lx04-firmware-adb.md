@@ -67,7 +67,7 @@ LX04 **没有内置电池**，仅插 Micro-USB 数据线不会通电启动，进
    * `overlay.d/adb_keys`（`0644`）：包含本机 `adbkey.pub` 内容，用于直接覆盖根目录 `/adb_keys`。
    * `overlay.d/sbin/lx04-adb-keys`（`0644`）：同一份公钥文件，供运行时脚本 bind mount 使用。
    * `overlay.d/sbin/lx04-adb-auth.sh`（`0755`）：在开机完成（`sys.boot_completed=1`）后等待 3 秒，校验 `/adb_keys` 挂载与本机公钥存在性，写入诊断版本号 `0x0601` 到 `/config/usb_gadget/g1/bcdDevice` 并重载 UDC。
-   * `overlay.d/lx04-adb.rc`（`0644`）：在 `on post-fs-data` 阶段启用 `lx04-adb-authorize`、执行 `mount -o bind /sbin/lx04-adb-keys /adb_keys`、`restorecon /adb_keys`，设置 `service.adb.tcp.port -1` 与 `persist.sys.usb.config accessory,adb`；在 `on property:sys.boot_completed=1` 同步设置 `adb_enabled 1` 并切换 USB 配置。
+   * `overlay.d/lx04-adb.rc`（`0644`）：在 `on post-fs-data` 阶段启用 `lx04-adb-authorize`、执行 `mount -o bind /sbin/lx04-adb-keys /adb_keys`、`restorecon /adb_keys`，设置 `service.adb.tcp.port 5555`（开机默认启用 Wi-Fi ADB）与 `persist.sys.usb.config accessory,adb`；在 `on property:sys.boot_completed=1` 同步设置 `adb_enabled 1`、`service.adb.tcp.port 5555`、`restart adbd` 并切换 USB 配置。
 3. **关键注意事项**：
    * 所有注入的 `.rc`、`.sh`、密钥文件**必须使用 LF（`\n`）换行符**（`sed -i 's/\r$//'`），否则 Android 内核会因 `#!/system/bin/sh\r` 报找不到解释器而无法执行挂载脚本（表现为 USB 已出现但处于 `unauthorized` 且 `REV_0600` 未变为 `REV_0601`）。
    * 在 Magisk 30.7 中，放在 `overlay.d/sbin/` 下的文件才会映射到运行时的 `/sbin/`，放在 `overlay.d/` 根目录的文件用于直接覆盖 rootfs 同名文件（如 `overlay.d/adb_keys`）。
