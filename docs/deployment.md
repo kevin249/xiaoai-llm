@@ -4,7 +4,7 @@
 
 准备两个可独立调用的会话代理，分别连接 DeepSeek 和 ChatGPT，在 HA 的对应集成里填写服务凭据并选择该账户可用的模型。为每台音箱准备 Xiaomi Miot 的原生播放器、原生对话记录传感器、文字播报实体，以及 Music Assistant 的 Sendspin 播放实体。对话传感器需要提供同一条问答的 `content`、`answers` 和 `timestamp` 属性。缺少这些属性时，原生补答无法工作。
 
-音乐自动化面向已接入落雪曲库的 OpenSubsonic 来源。曲库需要支持模板使用的 `local:` 和 `online:` 搜索前缀。部署者应先在 Music Assistant 验证这些查询能返回含来源 URI 的曲目，并确认目标播放器可用。当前模板按两台音箱成对生成。
+音乐自动化面向已接入落雪曲库的 OpenSubsonic 来源。曲库需要支持模板使用的 `local:` 和 `online:` 搜索前缀。部署者应先在 Music Assistant 验证这些查询能返回含来源 URI 的曲目，并确认目标播放器可用。模板支持单台或成对生成。仅部署 S12A 可直接按 [S12A 复现指南](s12a.md) 操作。
 
 1. 把[实体映射示例](../examples/ha.example.json)复制到仓库以外，填入自己的两个代理、曲库来源标识、每台音箱的实体和口语称呼。原生实体与 Sendspin 实体要分别填写。
 2. 执行 `python scripts/render-ha.py /path/to/private-mapping.json`。把生成的两个 UTF-8 YAML 文件放入 HA 已启用的 packages 目录。首次接入时，可先完成第 2 节，让播放器在 Music Assistant 注册，再核对实体映射。如果尚未启用，可以在现有 `homeassistant` 配置下加入 `packages: !include_dir_named packages`。

@@ -34,8 +34,10 @@ automation:
       {{ (k == 'close_room_session' and text == '关闭' and route in ['', 'pending', 'voice'])
       or (k == 'stop_room_music' and text in ['关闭','关闭音乐','停止播放','停止音乐','关掉音乐','关音乐','别放了'] and route in ['', 'pending'])
       or (k in ['summon','question'] and text is string and text|length <= 2000 and (k == 'question' or d.get('route','deepseek') in ['deepseek','chatgpt']))
+# IF_PEER
       or (k == 'peer_music' and route == '' and d.get('artist') is string and d.artist|length <= 60 and text is string and 0 < text|trim|length <= 160)
       or (k in ['peer_stop','peer_title_wait'] and text == '' and route == '' and d.get('artist') == '')
+# END_PEER
       or (k == 'music' and d.get('artist') is string and d.artist|length <= 60 and text is string and 0 < text|length <= 160)
       or (k in ['pause_native_music','exit_native_dialog','music_safe','music_unsafe'] and rid is string and rid is match('^[0-9a-f]{16}$') and rid == states('input_text.SELF_music_request_id'))
       or (k in ['song_title_listen','song_title_end','song_title_stop_preview'] and text == '' and d.get('route') == '' and d.get('artist') == '') }}
@@ -182,6 +184,7 @@ automation:
         target:
           entity_id: media_player.SELF_native
         continue_on_error: true
+# IF_PEER
     - conditions:
       - condition: template
         value_template: '{{ trigger.json.kind == ''peer_title_wait'' }}'
@@ -226,6 +229,7 @@ automation:
           execute: true
           silent: true
         continue_on_error: true
+# END_PEER
   mode: queued
   max: 5
 - id: xiaoseek_SELF_model
@@ -658,7 +662,7 @@ automation:
   - condition: template
     value_template: |-
       {% set ns=namespace(parts=[], valid=true) %}
-      {% set known=['这个我暂时还回答不上诶我要再学习学习','被你问住了看来要更努力学习了','这个我还不会让我再学习一下','这个我还不会让我再学习学习','这个我还不会我再学习一下','这个我还没学会','这个我还不会','我还不会','小爱还不会','还不会','这个我还不会我再去学习一下','我还不会让我再学习一下','这个我暂时还不会','这个问题我还不会','这个问题我暂时还回答不上来','我还不会我要再学习学习'] %}
+      {% set known=['这个我暂时还回答不上诶我要再学习学习','这个问题我还在学习中先聊点别的吧','对不起我还在学习中','被你问住了看来要更努力学习了','这个我还不会让我再学习一下','这个我还不会让我再学习学习','这个我还不会我再学习一下','这个我还没学会','这个我还不会','我还不会','小爱还不会','还不会','这个我还不会我再去学习一下','我还不会让我再学习一下','这个我暂时还不会','这个问题我还不会','这个问题我暂时还回答不上来','我还不会我要再学习学习'] %}
       {% for ans in answers if answers is sequence and answers is not string %}
       {% if ans is mapping and ans.get('type') == 'TTS' and not ans.get('illegalContent',false) and ans.get('tts') is mapping and ans.tts.get('text') is string %}
       {% set part=ans.tts.text | regex_replace('[\\s，。！？、,.:：!?～~…]+','') %}
@@ -696,6 +700,7 @@ automation:
       timestamp: '{{ record_id }}'
   mode: queued
   max: 5
+# IF_PEER
 - id: xiaoseek_SELF_peer_guard
   alias: XiaoSeek SELF peer_guard
   triggers:
@@ -754,3 +759,4 @@ automation:
             seconds: 6
           continue_on_timeout: true
   mode: restart
+# END_PEER

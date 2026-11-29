@@ -1,8 +1,8 @@
 # xiaoai-llm
 
-> **让吃灰的小米触屏音箱（LX04 / X08E）重生：保留原生小爱 + 零抢答接管 DeepSeek / ChatGPT + 落雪跨房间免费点歌。**
+> **让小米音箱（LX04 / X08E / S12A）接入 Home Assistant：保留原生小爱 + 零抢答接管 DeepSeek / ChatGPT + 落雪跨房间免费点歌。**
 
-![Platform](https://img.shields.io/badge/Device-LX04%20%7C%20X08E-blue)
+![Platform](https://img.shields.io/badge/Device-LX04%20%7C%20X08E%20%7C%20S12A-blue)
 ![Android](https://img.shields.io/badge/Android-8.1%20%7C%209-green)
 ![Home Assistant](https://img.shields.io/badge/Home%20Assistant-Ready-41BDF5)
 ![License](https://img.shields.io/badge/License-Apache%202.0-lightgrey)
@@ -61,9 +61,11 @@ flowchart TD
 > [!IMPORTANT]
 > 部署前需确保音箱已刷入**具备设备管理权限的兼容固件**；跨房间点歌需提前部署 **Home Assistant** 与 **Music Assistant（含落雪曲库）**。
 
-1. **下载并安装客户端**：根据机型安装下表中的语音客户端 APK（可选装独立恢复服务）。
+1. **下载并安装客户端**：LX04 / X08E 安装对应 APK；S12A 使用 Linux ARMv7 原生安装包。
 2. **写入本机配置**：按 [部署指南](docs/deployment.md) 配置音箱的 HA Webhook 与 Sendspin 地址。
 3. **导入 HA 自动化**：使用 [自动化模板](home-assistant/speaker.package.yaml.in) 与渲染脚本接入你的实体与模型。
+
+**S12A 用户可从[单机及跨房间复现指南](docs/s12a.md)开始。** 指南包含设备确认、只读备份、HA 实体配置、开机自启、下载校验和逐项实机验收。
 
 ### 安装包下载
 
@@ -71,9 +73,10 @@ flowchart TD
 | --- | --- | --- | --- |
 | **小米 LX04** | Android 8.1 | [下载 APK](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-LX04.apk) | [下载恢复服务](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-LX04-Recovery.apk) |
 | **小米 X08E** | Android 9 | [下载 APK](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-X08E.apk) | [下载恢复服务](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-X08E-Recovery.apk) |
+| **小米 S12A** | LEDE ARMv7 | [下载 Linux 安装包](packages/XIAOSEEK-S12A.tar.gz) · [SHA-256](packages/SHA256SUMS) | procd 开机启动与进程恢复 |
 
 > [!NOTE]
-> 公开包已完成构建与验签，路由与恢复服务已通过离线测试；公开版在上述两款固件上的重启恢复与播放听感仍待实机复验。
+> Android 公开包已完成构建与验签，路由与恢复服务已通过离线测试；公开版在上述两款固件上的重启恢复与播放听感仍待实机复验。
 > 相关文档：[安装与验收](docs/deployment.md) · [恢复服务配置](docs/recovery.md) · [SHA-256 校验清单](apk/SHA256SUMS)
 
 ---

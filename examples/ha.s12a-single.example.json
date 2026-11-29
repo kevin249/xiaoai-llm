@@ -1,0 +1,14 @@
+{
+  "deepseek": "conversation.demo_deepseek",
+  "chatgpt": "conversation.demo_chatgpt",
+  "source": "opensubsonic--DEMO",
+  "speakers": {
+    "speaker_a": {
+      "spoken_name": "演示区",
+      "native": "media_player.demo_a_native",
+      "player": "media_player.demo_a_sendspin",
+      "conversation": "sensor.demo_a_conversation",
+      "say": "text.demo_a_say"
+    }
+  }
+}

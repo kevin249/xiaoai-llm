@@ -11,3 +11,11 @@ secrets.yaml
 __pycache__/
 recovery.json
 *.p12
+
+# Private S12A deployment inputs and flash backups
+config.json
+ha.local.json
+*.img
+*.img.gz
+root.shadow
+known_hosts*

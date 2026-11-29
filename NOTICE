@@ -3,3 +3,5 @@ Derived in part from XiaoSeek LX04 by Goldloli and contributors, including work 
 Public adaptations include Home Assistant routing, model-specific music handoff, configurable speaker routing, packaging and documentation.
 The project adaptations are distributed under the Apache License, Version 2.0 (LICENSE).
 The APKs include the Go runtime, Java-WebSocket and SLF4J API. Their notices are in licenses/Go.txt, licenses/Java-WebSocket.txt and licenses/SLF4J.txt respectively.
+
+The S12A Linux client adapts the same voice routing for ARMv7, ALSA and Sendspin. It uses Gorilla WebSocket under its BSD license (licenses/Gorilla-WebSocket.txt).

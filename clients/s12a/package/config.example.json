@@ -1,0 +1,6 @@
+{
+  "webhook": "http://homeassistant.local:8123/api/webhook/REPLACE_LOCALLY",
+  "sendspin": "",
+  "player_id": "xiaoseek_s12a_a",
+  "peer_room": ""
+}
