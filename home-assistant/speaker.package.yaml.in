@@ -1,0 +1,756 @@
+input_text:
+  SELF_pending_question:
+    name: SELF pending_question
+    max: 255
+  SELF_music_request_id:
+    name: SELF music_request_id
+    max: 32
+  SELF_music_quiet_id:
+    name: SELF music_quiet_id
+    max: 32
+  SELF_last_voice_claim:
+    name: SELF last_voice_claim
+    max: 110
+  SELF_fallback_last_record:
+    name: SELF fallback_last_record
+    max: 96
+automation:
+- id: xiaoseek_SELF_bridge
+  alias: XiaoSeek SELF bridge
+  triggers:
+  - trigger: webhook
+    webhook_id: !secret 'xiaoseek_SELF_webhook'
+    local_only: true
+    allowed_methods:
+    - POST
+  conditions:
+  - condition: template
+    value_template: |-
+      {% set d = trigger.json if trigger.json is mapping else {} %}
+      {% set k = d.get('kind','') %}
+      {% set text = d.get('text') %}
+      {% set route = d.get('route','') %}
+      {% set rid = d.get('request_id','') %}
+      {{ (k == 'close_room_session' and text == '关闭' and route in ['', 'pending', 'voice'])
+      or (k == 'stop_room_music' and text in ['关闭','关闭音乐','停止播放','停止音乐','关掉音乐','关音乐','别放了'] and route in ['', 'pending'])
+      or (k in ['summon','question'] and text is string and text|length <= 2000 and (k == 'question' or d.get('route','deepseek') in ['deepseek','chatgpt']))
+      or (k == 'peer_music' and route == '' and d.get('artist') is string and d.artist|length <= 60 and text is string and 0 < text|trim|length <= 160)
+      or (k in ['peer_stop','peer_title_wait'] and text == '' and route == '' and d.get('artist') == '')
+      or (k == 'music' and d.get('artist') is string and d.artist|length <= 60 and text is string and 0 < text|length <= 160)
+      or (k in ['pause_native_music','exit_native_dialog','music_safe','music_unsafe'] and rid is string and rid is match('^[0-9a-f]{16}$') and rid == states('input_text.SELF_music_request_id'))
+      or (k in ['song_title_listen','song_title_end','song_title_stop_preview'] and text == '' and d.get('route') == '' and d.get('artist') == '') }}
+  actions:
+  - if:
+    - condition: template
+      value_template: '{{ trigger.json.kind in [''summon'',''question'',''music'',''close_room_session'',''stop_room_music'',''peer_music'',''peer_stop'',''peer_title_wait'']
+        }}'
+    then:
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.SELF_last_voice_claim
+      data:
+        value: '{{ as_timestamp(now()) ~ ''|'' ~ (trigger.json.get(''text'','''')|trim|lower|sha256) }}'
+  - choose:
+    - conditions:
+      - condition: template
+        value_template: '{{ trigger.json.kind == ''summon'' }}'
+      sequence:
+      - event: SELF_local_summon
+        event_data:
+          text: '{{ trigger.json.text }}'
+          route: '{{ trigger.json.get(''route'',''deepseek'') }}'
+    - conditions:
+      - condition: template
+        value_template: '{{ trigger.json.kind == ''music'' }}'
+      sequence:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.SELF_music_request_id
+        data:
+          value: '{{ trigger.json.get(''request_id'', '''') }}'
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.SELF_music_quiet_id
+        data:
+          value: ''
+      - event: SELF_local_music
+        event_data:
+          text: '{{ trigger.json.text }}'
+          artist: '{{ trigger.json.artist }}'
+          request_id: '{{ trigger.json.get(''request_id'', '''') }}'
+    - conditions:
+      - condition: template
+        value_template: '{{ trigger.json.kind == ''question'' }}'
+      sequence:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.SELF_pending_question
+        data:
+          value: '{{ (trigger.json.text | string | trim)[:255] }}'
+      - event: SELF_local_question
+        event_data:
+          text: '{{ trigger.json.text }}'
+    - conditions:
+      - condition: template
+        value_template: '{{ trigger.json.kind == ''pause_native_music'' }}'
+      sequence:
+      - action: media_player.media_stop
+        target:
+          entity_id: media_player.SELF_native
+        continue_on_error: true
+    - conditions:
+      - condition: template
+        value_template: '{{ trigger.json.kind == ''exit_native_dialog'' }}'
+      sequence:
+      - action: xiaomi_miot.intelligent_speaker
+        data:
+          entity_id: media_player.SELF_native
+          text: 退出当前对话
+          execute: true
+          silent: true
+        continue_on_error: true
+    - conditions:
+      - condition: template
+        value_template: '{{ trigger.json.kind == ''music_safe'' }}'
+      sequence:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.SELF_music_quiet_id
+        data:
+          value: '{{ trigger.json.get(''request_id'', '''') }}'
+    - conditions:
+      - condition: template
+        value_template: '{{ trigger.json.kind == ''music_unsafe'' }}'
+      sequence:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.SELF_music_quiet_id
+        data:
+          value: ''
+    - conditions:
+      - condition: template
+        value_template: '{{ trigger.json.kind == ''stop_room_music'' }}'
+      sequence:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.SELF_music_request_id
+        data:
+          value: ''
+      - event: SELF_room_stop_music
+        event_data: {}
+    - conditions:
+      - condition: template
+        value_template: '{{ trigger.json.kind == ''close_room_session'' }}'
+      sequence:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.SELF_music_request_id
+        data:
+          value: ''
+      - event: SELF_room_stop_music
+        event_data: {}
+      - if:
+        - condition: template
+          value_template: '{{ (state_attr(''automation.xiaoseek_SELF_model'',''current'')|int(0) > 0 or trigger.json.get(''route'','''')
+            == ''voice'') }}'
+        then:
+        - event: SELF_room_close_conversation
+          event_data: {}
+    - conditions:
+      - condition: template
+        value_template: '{{ trigger.json.kind == ''song_title_listen'' }}'
+      sequence:
+      - action: xiaomi_miot.xiaoai_wakeup
+        data:
+          entity_id: media_player.SELF_native
+    - conditions:
+      - condition: template
+        value_template: '{{ trigger.json.kind == ''song_title_end'' }}'
+      sequence:
+      - action: xiaomi_miot.intelligent_speaker
+        data:
+          entity_id: media_player.SELF_native
+          text: 退出当前对话
+          execute: true
+          silent: true
+        continue_on_error: true
+    - conditions:
+      - condition: template
+        value_template: '{{ trigger.json.kind == ''song_title_stop_preview'' }}'
+      sequence:
+      - action: media_player.media_stop
+        target:
+          entity_id: media_player.SELF_native
+        continue_on_error: true
+    - conditions:
+      - condition: template
+        value_template: '{{ trigger.json.kind == ''peer_title_wait'' }}'
+      sequence:
+      - event: SELF_peer_music_takeover
+        event_data: {}
+      - event: SELF_peer_title_wait
+        event_data:
+          origin: SELF
+    - conditions:
+      - condition: template
+        value_template: '{{ trigger.json.kind == ''peer_music'' }}'
+      sequence:
+      - event: SELF_peer_music_takeover
+        event_data: {}
+      - event: PEER_local_music
+        event_data:
+          origin: SELF
+          text: '{{ trigger.json.text | trim }}'
+          artist: '{{ trigger.json.artist | trim }}'
+      - action: xiaomi_miot.intelligent_speaker
+        data:
+          entity_id: media_player.SELF_native
+          text: 退出当前对话
+          execute: true
+          silent: true
+        continue_on_error: true
+    - conditions:
+      - condition: template
+        value_template: '{{ trigger.json.kind == ''peer_stop'' }}'
+      sequence:
+      - event: SELF_peer_music_takeover
+        event_data: {}
+      - event: PEER_room_stop_music
+        event_data:
+          origin: SELF
+          voice_session: true
+      - action: xiaomi_miot.intelligent_speaker
+        data:
+          entity_id: media_player.SELF_native
+          text: 退出当前对话
+          execute: true
+          silent: true
+        continue_on_error: true
+  mode: queued
+  max: 5
+- id: xiaoseek_SELF_model
+  alias: XiaoSeek SELF model
+  description: 本房间 LX04 识别召唤口令后选择 DeepSeek 或 ChatGPT，本轮连续追问沿用所选模型。
+  triggers:
+  - trigger: event
+    event_type: SELF_local_summon
+  - trigger: event
+    event_type: SELF_room_close_conversation
+  - trigger: event
+    event_type: SELF_peer_music_takeover
+  - trigger: event
+    event_type: SELF_native_fallback
+  conditions:
+  - condition: template
+    value_template: '{{ trigger.event.event_type != ''SELF_native_fallback'' or (state_attr(''automation.xiaoseek_SELF_model'',''current'')|int(0)
+      == 0) }}'
+  actions:
+  - if:
+    - condition: template
+      value_template: '{{ trigger.event.event_type == ''SELF_peer_music_takeover'' }}'
+    then:
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.SELF_pending_question
+      data:
+        value: ''
+    - stop: 已将明确的目标房间指令交给点歌流程
+  - if:
+    - condition: template
+      value_template: '{{ trigger.event.event_type == ''SELF_room_close_conversation'' }}'
+    then:
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.SELF_pending_question
+      data:
+        value: ''
+    - action: xiaomi_miot.intelligent_speaker
+      data:
+        entity_id: media_player.SELF_native
+        text: 停止播报
+        execute: true
+        silent: true
+      continue_on_error: true
+    - action: xiaomi_miot.intelligent_speaker
+      data:
+        entity_id: media_player.SELF_native
+        text: 退出当前对话
+        execute: true
+        silent: true
+      continue_on_error: true
+    - stop: 用户关闭本房间模型对话
+  - variables:
+      user_text: '{{ trigger.event.data.text | trim }}'
+      speaker_text_entity: text.SELF_say
+      speaker_media_entity: media_player.SELF_native
+      ai_conversation_id: ''
+      agent_response: {}
+      selected_agent: '{{ ''conversation.openai_conversation'' if trigger.event.data.get(''route'',''deepseek'')
+        == ''chatgpt'' else ''conversation.extended_openai_conversation'' }}'
+  - if:
+    - condition: template
+      value_template: '{{ user_text | string | length == 0 }}'
+    then:
+    - delay:
+        milliseconds: 1050
+    - action: media_player.media_pause
+      continue_on_error: true
+      target:
+        entity_id: '{{ speaker_media_entity }}'
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.SELF_pending_question
+      data:
+        value: ''
+    - action: text.set_value
+      target:
+        entity_id: '{{ speaker_text_entity }}'
+      data:
+        value: 我在听，请说
+    - delay:
+        milliseconds: 2500
+    - if:
+      - condition: template
+        value_template: '{{ states(''input_text.SELF_pending_question'') in ['''', ''unknown'', ''unavailable'']
+          }}'
+      then:
+      - action: xiaomi_miot.xiaoai_wakeup
+        continue_on_error: true
+        data:
+          entity_id: '{{ speaker_media_entity }}'
+    - timeout:
+        seconds: 12
+      continue_on_timeout: false
+      wait_template: '{{ states(''input_text.SELF_pending_question'') not in ['''', ''unknown'', ''unavailable'']
+        }}'
+    - variables:
+        user_text: '{{ states(''input_text.SELF_pending_question'') | trim }}'
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.SELF_pending_question
+      data:
+        value: ''
+  - repeat:
+      count: 10
+      sequence:
+      - delay:
+          milliseconds: 1050
+      - action: media_player.media_pause
+        continue_on_error: true
+        target:
+          entity_id: '{{ speaker_media_entity }}'
+      - if:
+        - condition: template
+          value_template: |-
+            {{ user_text | trim in
+               ['退出', '退出大模型', '结束', '结束对话', '再见',
+                '拜拜', '不用了', '没事', '没了', '没有', '没有了', '没问题了', '没有问题了', '好的你退出吧', '你退出吧', '退出吧', '可以退出了', '结束吧', '好了退出吧'] }}
+        then:
+        - action: text.set_value
+          target:
+            entity_id: '{{ speaker_text_entity }}'
+          data:
+            value: 好的，已退出大模型对话
+        - stop: 用户主动退出连续对话
+      - action: text.set_value
+        target:
+          entity_id: '{{ speaker_text_entity }}'
+        data:
+          value: '{{ ''原生小爱不懂，大模型来回答'' if trigger.event.event_type == ''SELF_native_fallback'' else ''请等待，查询中''
+            }}'
+      - variables:
+          query_notice_sent_at: '{{ as_timestamp(now()) }}'
+      - variables:
+          agent_response: {}
+      - if:
+        - condition: template
+          value_template: '{{ ai_conversation_id | length > 0 }}'
+        then:
+        - action: conversation.process
+          continue_on_error: true
+          data:
+            agent_id: '{{ selected_agent }}'
+            text: '{{ (''只补答下面的原问题，只做文字回答，不执行设备操作。原问题：'' ~ user_text) if trigger.event.event_type == ''SELF_native_fallback''
+              else user_text }}'
+            language: zh-CN
+            conversation_id: '{{ ai_conversation_id }}'
+          response_variable: agent_response
+        else:
+        - action: conversation.process
+          continue_on_error: true
+          data:
+            agent_id: '{{ selected_agent }}'
+            text: '{{ (''只补答下面的原问题，只做文字回答，不执行设备操作。原问题：'' ~ user_text) if trigger.event.event_type == ''SELF_native_fallback''
+              else user_text }}'
+            language: zh-CN
+          response_variable: agent_response
+      - variables:
+          ai_speech: '{% set response = (agent_response | default({})).get(''response'', {}) %}{% set speech = response.get(''speech'',
+            {}).get(''plain'', {}).get(''speech'', '''') if response.get(''response_type'') != ''error'' else ''''
+            %}{{ speech | striptags | replace(''*'', '''')  | trim }}'
+          ai_conversation_id: '{{ (agent_response | default({}, true)).get(''conversation_id'') or ai_conversation_id
+            }}'
+      - delay:
+          milliseconds: '{{ [0, ((4500 if trigger.event.event_type == ''SELF_native_fallback'' else 2000) - (as_timestamp(now())
+            - (query_notice_sent_at | float(0))) * 1000) | round(0,''ceil'') | int] | max }}'
+      - variables:
+          speech_chunk_limit: '{% set limit = state_attr(speaker_text_entity, ''max'') | int(255) %}{{ [240, [1,
+            limit] | max] | min }}'
+      - variables:
+          speech_chunks: '{% set text = (ai_speech | string) if ai_speech | string | length > 0 else ''大模型暂时没有返回内容，请稍后再试''
+            %}{% set size = speech_chunk_limit | int %}{{ text | regex_findall(''[\s\S]{1,'' ~ ([1, size - 1] |
+            max) ~ ''}[。！？；，]|[\s\S]{1,'' ~ size ~ ''}'') }}'
+      - repeat:
+          for_each: '{{ speech_chunks }}'
+          sequence:
+          - action: text.set_value
+            target:
+              entity_id: '{{ speaker_text_entity }}'
+            data:
+              value: '{{ repeat.item }}'
+          - delay:
+              seconds: '{{ [3, ((repeat.item | string | length) / 4.5 + 2) | round(0, ''ceil'') | int] | max }}'
+      - if:
+        - condition: template
+          value_template: '{{ trigger.event.event_type == ''SELF_native_fallback'' }}'
+        then:
+        - stop: 原生问答已补答一次
+      - if:
+        - condition: template
+          value_template: '{{ repeat.index >= 10 }}'
+        then:
+        - action: text.set_value
+          target:
+            entity_id: '{{ speaker_text_entity }}'
+          data:
+            value: 连续对话已达到十轮，已退出
+        - stop: 连续对话达到十轮
+      - delay:
+          milliseconds: 800
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.SELF_pending_question
+        data:
+          value: ''
+      - action: text.set_value
+        target:
+          entity_id: '{{ speaker_text_entity }}'
+        data:
+          value: 还有问题么
+      - delay:
+          milliseconds: 1500
+      - if:
+        - condition: template
+          value_template: '{{ states(''input_text.SELF_pending_question'') in ['''', ''unknown'', ''unavailable'']
+            }}'
+        then:
+        - action: xiaomi_miot.xiaoai_wakeup
+          continue_on_error: true
+          data:
+            entity_id: '{{ speaker_media_entity }}'
+      - timeout:
+          seconds: 12
+        continue_on_timeout: false
+        wait_template: '{{ states(''input_text.SELF_pending_question'') not in ['''', ''unknown'', ''unavailable'']
+          }}'
+      - variables:
+          user_text: '{{ states(''input_text.SELF_pending_question'') | trim }}'
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.SELF_pending_question
+        data:
+          value: ''
+  mode: restart
+- id: xiaoseek_SELF_music
+  alias: XiaoSeek SELF music
+  triggers:
+  - trigger: event
+    event_type: SELF_local_music
+  - trigger: event
+    event_type: SELF_room_stop_music
+  conditions: []
+  actions:
+  - if:
+    - condition: template
+      value_template: '{{ trigger.event.event_type == ''SELF_room_stop_music'' }}'
+    then:
+    - parallel:
+      - action: media_player.media_stop
+        target:
+          entity_id: media_player.SELF_player
+        continue_on_error: true
+      - action: media_player.media_stop
+        target:
+          entity_id: media_player.SELF_native
+        continue_on_error: true
+    - stop: 本房间停止播放
+  - variables:
+      artist: '{{ trigger.event.data.artist | trim }}'
+      title: '{{ trigger.event.data.text | trim }}'
+      request_id: '{{ trigger.event.data.get(''request_id'','''') }}'
+  - action: media_player.media_stop
+    target:
+      entity_id: media_player.SELF_native
+    continue_on_error: true
+  - action: music_assistant.search
+    data:
+      config_entry_id: !secret 'xiaoseek_music_assistant_entry'
+      name: local:{{ title }}
+      media_type:
+      - track
+      limit: 40
+    response_variable: matches
+  - variables:
+      track_uri: |-
+        {% set ns = namespace(uri='', first_artist='', ambiguous=false) %}
+        {% for t in matches.get('tracks', []) if t.uri.startswith('opensubsonic--YOUR_INSTANCE://track/') %}
+        {% if (t.name | trim | lower) == (title | string | trim | lower) and (not artist or (artist | string | trim | lower) in (t.artists | map(attribute='name') | map('trim') | map('lower') | list)) %}
+        {% set credit = t.artists | map(attribute='name') | map('lower') | sort | join(',') %}{% if not ns.uri %}{% set ns.uri = t.uri %}{% set ns.first_artist = credit %}{% elif not artist and ns.first_artist != credit %}{% set ns.ambiguous = true %}{% endif %}{% endif %}{% endfor %}{{ 'ambiguous' if ns.ambiguous else ns.uri }}
+  - if:
+    - condition: template
+      value_template: '{{ not track_uri }}'
+    then:
+    - action: music_assistant.search
+      data:
+        config_entry_id: !secret 'xiaoseek_music_assistant_entry'
+        name: online:{{ title }}
+        media_type:
+        - track
+        limit: 40
+      response_variable: matches
+    - variables:
+        track_uri: |-
+          {% set ns = namespace(uri='', first_artist='', ambiguous=false) %}
+          {% for t in matches.get('tracks', []) if t.uri.startswith('opensubsonic--YOUR_INSTANCE://track/') %}
+          {% if (t.name | trim | lower) == (title | string | trim | lower) and (not artist or (artist | string | trim | lower) in (t.artists | map(attribute='name') | map('trim') | map('lower') | list)) %}
+          {% set credit = t.artists | map(attribute='name') | map('lower') | sort | join(',') %}{% if not ns.uri %}{% set ns.uri = t.uri %}{% set ns.first_artist = credit %}{% elif not artist and ns.first_artist != credit %}{% set ns.ambiguous = true %}{% endif %}{% endif %}{% endfor %}{{ 'ambiguous' if ns.ambiguous else ns.uri }}
+  - if:
+    - condition: template
+      value_template: '{{ not track_uri and not artist and ''的'' in title and title.split(''的'',1)[0] | trim and
+        title.split(''的'',1)[1] | trim }}'
+    then:
+    - variables:
+        candidate_artist: '{{ title.split(''的'',1)[0] | trim }}'
+    - action: music_assistant.search
+      data:
+        config_entry_id: !secret 'xiaoseek_music_assistant_entry'
+        name: '{{ candidate_artist }}'
+        media_type:
+        - artist
+        limit: 40
+      response_variable: artist_matches
+    - if:
+      - condition: template
+        value_template: '{{ candidate_artist | lower in (artist_matches.get(''artists'',[]) | map(attribute=''name'')
+          | map(''trim'') | map(''lower'') | list) }}'
+      then:
+      - variables:
+          artist: '{{ candidate_artist }}'
+          title: '{{ title.split(''的'',1)[1] | trim }}'
+      - action: music_assistant.search
+        data:
+          config_entry_id: !secret 'xiaoseek_music_assistant_entry'
+          name: local:{{ title }}
+          media_type:
+          - track
+          limit: 40
+        response_variable: matches
+      - variables:
+          track_uri: |-
+            {% set ns = namespace(uri='', first_artist='', ambiguous=false) %}
+            {% for t in matches.get('tracks', []) if t.uri.startswith('opensubsonic--YOUR_INSTANCE://track/') %}
+            {% if (t.name | trim | lower) == (title | string | trim | lower) and (not artist or (artist | string | trim | lower) in (t.artists | map(attribute='name') | map('trim') | map('lower') | list)) %}
+            {% set credit = t.artists | map(attribute='name') | map('lower') | sort | join(',') %}{% if not ns.uri %}{% set ns.uri = t.uri %}{% set ns.first_artist = credit %}{% elif not artist and ns.first_artist != credit %}{% set ns.ambiguous = true %}{% endif %}{% endif %}{% endfor %}{{ 'ambiguous' if ns.ambiguous else ns.uri }}
+      - if:
+        - condition: template
+          value_template: '{{ not track_uri }}'
+        then:
+        - action: music_assistant.search
+          data:
+            config_entry_id: !secret 'xiaoseek_music_assistant_entry'
+            name: online:{{ title }}
+            media_type:
+            - track
+            limit: 40
+          response_variable: matches
+        - variables:
+            track_uri: |-
+              {% set ns = namespace(uri='', first_artist='', ambiguous=false) %}
+              {% for t in matches.get('tracks', []) if t.uri.startswith('opensubsonic--YOUR_INSTANCE://track/') %}
+              {% if (t.name | trim | lower) == (title | string | trim | lower) and (not artist or (artist | string | trim | lower) in (t.artists | map(attribute='name') | map('trim') | map('lower') | list)) %}
+              {% set credit = t.artists | map(attribute='name') | map('lower') | sort | join(',') %}{% if not ns.uri %}{% set ns.uri = t.uri %}{% set ns.first_artist = credit %}{% elif not artist and ns.first_artist != credit %}{% set ns.ambiguous = true %}{% endif %}{% endif %}{% endfor %}{{ 'ambiguous' if ns.ambiguous else ns.uri }}
+  - if:
+    - condition: template
+      value_template: '{{ track_uri == ''ambiguous'' }}'
+    then:
+    - action: media_player.media_stop
+      target:
+        entity_id: media_player.SELF_native
+      continue_on_error: true
+    - wait_template: '{{ trigger.event.data.get(''origin'','''') == ''PEER'' or (request_id | length > 0 and states(''input_text.SELF_music_quiet_id'')
+        == request_id) }}'
+      timeout:
+        seconds: 25
+      continue_on_timeout: false
+    - action: text.set_value
+      target:
+        entity_id: '{{ ''text.PEER_say'' if trigger.event.data.get(''origin'','''') == ''PEER'' else ''text.SELF_say''
+          }}'
+      data:
+        value: 洛雪找到了不同歌手的同名歌曲，请说播放哪位歌手的哪首歌。
+    - stop: 同名歌曲需要指定歌手
+  - if:
+    - condition: template
+      value_template: '{{ not track_uri }}'
+    then:
+    - action: media_player.media_stop
+      target:
+        entity_id: media_player.SELF_native
+      continue_on_error: true
+    - wait_template: '{{ trigger.event.data.get(''origin'','''') == ''PEER'' or (request_id | length > 0 and states(''input_text.SELF_music_quiet_id'')
+        == request_id) }}'
+      timeout:
+        seconds: 25
+      continue_on_timeout: false
+    - action: text.set_value
+      target:
+        entity_id: '{{ ''text.PEER_say'' if trigger.event.data.get(''origin'','''') == ''PEER'' else ''text.SELF_say''
+          }}'
+      data:
+        value: 洛雪没有找到这位歌手的这首歌
+    - stop: 没有匹配的歌手和曲名
+  - action: media_player.media_pause
+    target:
+      entity_id: media_player.SELF_native
+    continue_on_error: true
+  - action: music_assistant.play_media
+    target:
+      entity_id: media_player.SELF_player
+    data:
+      media_id: '{{ track_uri }}'
+      media_type: track
+      enqueue: play
+  mode: restart
+- id: xiaoseek_SELF_fallback
+  alias: XiaoSeek SELF fallback
+  description: 匹配同条原生对话中的问题与未学会回复。按记录时间去重，只补答一次。
+  triggers:
+  - trigger: state
+    entity_id: sensor.SELF_conversation
+  conditions:
+  - condition: template
+    value_template: '{{ trigger.from_state is not none and trigger.to_state is not none and trigger.from_state.state
+      not in [''unknown'',''unavailable''] and trigger.to_state.state not in [''unknown'',''unavailable''] }}'
+  actions:
+  - variables:
+      q: '{{ trigger.to_state.attributes.get(''content'','''') | trim }}'
+      answers: '{{ trigger.to_state.attributes.get(''answers'',[]) }}'
+      record_id: '{{ trigger.to_state.attributes.get(''timestamp'','''') }}'
+      record_time: '{{ as_timestamp(trigger.to_state.attributes.get(''timestamp''),0) }}'
+  - condition: template
+    value_template: '{{ record_time|float(0) > 0 and -2 <= as_timestamp(now()) - record_time|float(0) <= 25 }}'
+  - condition: template
+    value_template: |-
+      {{ q is string and 0 < q|trim|length <= 2000 and
+       not (q|trim is match('^(?:小爱同学[ ，,：:]*)?(?:(?:召[唤换]|问|揾|请教|换|稳)大模型|召[唤换]\\s*chat\\s*g\\s*p\\s*t)',ignorecase=true)) and
+       not (q|trim is match('^(?:小爱同学[ ，,：:]*)?(?:(?:请|帮我|麻烦|给我|把|让|在)\\s*)*(?:(?:SPOKEN_ROOMS)(?:的)?(?:音[箱响]|小爱)?(?:上)?[ 的]*)?(?:播放|放一首|放首|来一首|打开|开启|关闭|关掉|关上|关灯|开灯|停止|暂停|快进|重启|取消|退出|调高|调低|设置闹钟|设个闹钟|把.+(?:打开|关闭|调到))')) and
+       q|trim not in ['小爱同学','下一首','上一首','继续播放','原生小爱不懂，大模型来回答','请等待，查询中','我在听，请说','还有问题么'] }}
+  - condition: template
+    value_template: |-
+      {% set ns=namespace(parts=[], valid=true) %}
+      {% set known=['这个我暂时还回答不上诶我要再学习学习','被你问住了看来要更努力学习了','这个我还不会让我再学习一下','这个我还不会让我再学习学习','这个我还不会我再学习一下','这个我还没学会','这个我还不会','我还不会','小爱还不会','还不会','这个我还不会我再去学习一下','我还不会让我再学习一下','这个我暂时还不会','这个问题我还不会','这个问题我暂时还回答不上来','我还不会我要再学习学习'] %}
+      {% for ans in answers if answers is sequence and answers is not string %}
+      {% if ans is mapping and ans.get('type') == 'TTS' and not ans.get('illegalContent',false) and ans.get('tts') is mapping and ans.tts.get('text') is string %}
+      {% set part=ans.tts.text | regex_replace('[\\s，。！？、,.:：!?～~…]+','') %}
+      {% if part %}{% set ns.parts=ns.parts+[part] %}{% endif %}
+      {% else %}{% set ns.valid=false %}{% endif %}
+      {% endfor %}
+      {{ ns.valid and ns.parts|length > 0 and ((ns.parts|join('')) in known or ns.parts|reject('in',known)|list|length == 0) }}
+  - condition: template
+    value_template: '{{ state_attr(''automation.xiaoseek_SELF_model'',''current'')|int(0) == 0 }}'
+  - condition: template
+    value_template: |-
+      {% set last=states('input_text.SELF_last_voice_claim').split('|',1) %}
+      {% set ts=last[0]|float(0) %}
+      {{ states('input_text.SELF_fallback_last_record') != record_id and (ts <= 0 or (ts < record_time|float(0) and not (last|length == 2 and last[1] == (q|trim|lower|sha256) and record_time|float(0)-ts < 25))) }}
+  - delay:
+      milliseconds: '{{ [0, (5.5 - (as_timestamp(now()) - record_time|float(0))) * 1000]|max|int }}'
+  - condition: template
+    value_template: '{{ state_attr(''sensor.SELF_conversation'',''timestamp'')|string == record_id|string }}'
+  - condition: template
+    value_template: '{{ state_attr(''automation.xiaoseek_SELF_model'',''current'')|int(0) == 0 }}'
+  - condition: template
+    value_template: |-
+      {% set last=states('input_text.SELF_last_voice_claim').split('|',1) %}
+      {% set ts=last[0]|float(0) %}
+      {{ states('input_text.SELF_fallback_last_record') != record_id and (ts <= 0 or (ts < record_time|float(0) and not (last|length == 2 and last[1] == (q|trim|lower|sha256) and record_time|float(0)-ts < 25))) }}
+  - action: input_text.set_value
+    target:
+      entity_id: input_text.SELF_fallback_last_record
+    data:
+      value: '{{ record_id }}'
+  - event: SELF_native_fallback
+    event_data:
+      text: '{{ q }}'
+      route: deepseek
+      timestamp: '{{ record_id }}'
+  mode: queued
+  max: 5
+- id: xiaoseek_SELF_peer_guard
+  alias: XiaoSeek SELF peer_guard
+  triggers:
+  - trigger: event
+    event_type: SELF_peer_title_wait
+  - trigger: event
+    event_type: PEER_local_music
+  - trigger: event
+    event_type: PEER_room_stop_music
+  conditions: []
+  actions:
+  - condition: template
+    value_template: '{{ trigger.event.data.get(''origin'','''') == ''SELF'' }}'
+  - if:
+    - condition: template
+      value_template: '{{ trigger.event.event_type == ''SELF_peer_title_wait'' }}'
+    then:
+    - wait_for_trigger:
+      - trigger: state
+        entity_id: media_player.PEER_native
+        to: playing
+      - trigger: state
+        entity_id: media_player.PEER_native
+        to: buffering
+      timeout:
+        seconds: 15
+      continue_on_timeout: false
+  - variables:
+      guard_until: '{{ as_timestamp(now()) + (15 if trigger.event.event_type == ''SELF_peer_title_wait'' else 75)
+        }}'
+  - repeat:
+      while:
+      - condition: template
+        value_template: '{{ as_timestamp(now()) < guard_until|float or (trigger.event.event_type == ''PEER_local_music''
+          and states(''media_player.PEER_player'') in [''playing'',''buffering'']) }}'
+      sequence:
+      - if:
+        - condition: template
+          value_template: '{{ states(''media_player.PEER_native'') in [''playing'',''buffering''] }}'
+        then:
+        - action: media_player.media_stop
+          target:
+            entity_id: media_player.PEER_native
+          continue_on_error: true
+        - delay:
+            seconds: 2
+        else:
+        - wait_for_trigger:
+          - trigger: state
+            entity_id: media_player.PEER_native
+            to: playing
+          - trigger: state
+            entity_id: media_player.PEER_native
+            to: buffering
+          timeout:
+            seconds: 6
+          continue_on_timeout: true
+  mode: restart

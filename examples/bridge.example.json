@@ -1,0 +1,6 @@
+{
+  "webhook": "https://ha.example.invalid/api/webhook/REPLACE_LOCALLY",
+  "sendspin": "wss://music.example.invalid/sendspin",
+  "player_id": "demo-speaker-a",
+  "peer_room": "展厅"
+}

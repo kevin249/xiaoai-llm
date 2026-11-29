@@ -1,0 +1,11 @@
+generated/
+.env
+*.jks
+*.keystore
+*.pem
+*.key
+*.log
+*.idsig
+bridge.json
+secrets.yaml
+__pycache__/

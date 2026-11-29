@@ -1,0 +1,21 @@
+{
+  "deepseek": "conversation.demo_deepseek",
+  "chatgpt": "conversation.demo_chatgpt",
+  "source": "opensubsonic--DEMO",
+  "speakers": {
+    "speaker_a": {
+      "spoken_name": "演示区",
+      "native": "media_player.demo_a_native",
+      "player": "media_player.demo_a_sendspin",
+      "conversation": "sensor.demo_a_conversation",
+      "say": "text.demo_a_say"
+    },
+    "speaker_b": {
+      "spoken_name": "展厅",
+      "native": "media_player.demo_b_native",
+      "player": "media_player.demo_b_sendspin",
+      "conversation": "sensor.demo_b_conversation",
+      "say": "text.demo_b_say"
+    }
+  }
+}

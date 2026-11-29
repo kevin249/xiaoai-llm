@@ -1,0 +1,5 @@
+XiaoSeek adaptations for LX04 and X08E
+Derived in part from XiaoSeek LX04 by Goldloli and contributors, including work derived from axcom/xiaobot. See licenses/XiaoSeek-NOTICE.txt for the original upstream notice. Its component inventory describes the upstream distribution.
+Public adaptations include Home Assistant routing, model-specific music handoff, configurable speaker routing, packaging and documentation.
+The project adaptations are distributed under the Apache License, Version 2.0 (LICENSE).
+The APKs include the Go runtime, Java-WebSocket and SLF4J API. Their notices are in licenses/Go.txt, licenses/Java-WebSocket.txt and licenses/SLF4J.txt respectively.

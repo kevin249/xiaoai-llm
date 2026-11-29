@@ -1,0 +1,169 @@
+// Public adaptation: configurable room routing and deployment-neutral packaging.
+package cn.xiaoseek.lx04;
+
+import android.app.*;
+import android.content.Context;
+import android.content.Intent;
+import android.media.AudioManager;
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
+import android.os.Build;
+import android.os.IBinder;
+import android.util.AtomicFile;
+import android.util.Log;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import org.json.JSONObject;
+
+/** Android lifecycle and music output for the original LX04 conversation client. */
+public final class Bridge extends Service {
+  static final String TAG = "XiaoSeekLX04";
+  static final String FOCUS_NAME = "cn.xiaoseek.lx04.music_focus";
+  volatile boolean running;
+  volatile Process client;
+  LocalServerSocket musicSocket;
+  Player player;
+  String peerRoom;
+  NativeMusicGuard nativeMusic;
+
+  @Override
+  public void onCreate() {
+    super.onCreate();
+    NotificationManager nm = getSystemService(NotificationManager.class);
+    nm.createNotificationChannel(
+        new NotificationChannel("voice", "LX04语音服务", NotificationManager.IMPORTANCE_LOW));
+    startForeground(
+        1,
+        new Notification.Builder(this, "voice")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("XiaoSeek LX04语音")
+            .setContentText("LX04 语音客户端")
+            .build());
+    try (BufferedReader r =
+        new BufferedReader(
+            new InputStreamReader(
+                new FileInputStream(new File(getFilesDir(), "bridge.json")),
+                StandardCharsets.UTF_8))) {
+      if (!"LX04".equalsIgnoreCase(Build.MODEL)) throw new IOException();
+      RecoveryJob.schedule(this);
+
+      StringBuilder json = new StringBuilder();
+      String configLine;
+      while ((configLine = r.readLine()) != null) json.append(configLine);
+      JSONObject cfg = new JSONObject(json.toString());
+      peerRoom = cfg.optString("peer_room", "").trim();
+      File endpoint = new File(getFilesDir(), "ha-endpoint");
+      AtomicFile file = new AtomicFile(endpoint);
+      FileOutputStream out = file.startWrite();
+      try {
+        out.write(cfg.getString("webhook").getBytes(StandardCharsets.UTF_8));
+        file.finishWrite(out);
+      } catch (Exception e) {
+        file.failWrite(out);
+        throw e;
+      }
+      musicSocket = new LocalServerSocket(FOCUS_NAME);
+      running = true;
+      nativeMusic = new NativeMusicGuard(this);
+      nativeMusic.connect();
+      player = new Player(this, cfg);
+      new Thread(this::musicFocusLoop, "music-focus").start();
+      player.start();
+      new Thread(() -> supervise(endpoint), "lx04-client").start();
+    } catch (Exception e) {
+      Log.e(TAG, "startup failed: " + e.getClass().getSimpleName());
+      stopSelf();
+    }
+  }
+
+  void supervise(File endpoint) {
+    File binary = new File(getApplicationInfo().nativeLibraryDir, "libxiaoseek_ha.so");
+    while (running) {
+      Process child = null;
+      try {
+        ProcessBuilder pb = new ProcessBuilder(binary.getPath(), endpoint.getPath());
+        pb.redirectErrorStream(true);
+        pb.environment()
+            .put(
+                "LX04_LOG_START",
+                new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(new Date()));
+        pb.environment().put("LX04_MUSIC_FOCUS", FOCUS_NAME);
+        pb.environment().put("XIAOSEEK_PEER_ROOM", peerRoom);
+        child = pb.start();
+        client = child;
+        if (!running) child.destroy();
+        try (BufferedReader r =
+            new BufferedReader(
+                new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8))) {
+          String line;
+          while ((line = r.readLine()) != null) {
+            if (!nativeMusic.command(line)) Log.i(TAG, "lx04-ha " + line);
+          }
+        }
+        child.waitFor();
+      } catch (Exception e) {
+        if (running) Log.e(TAG, "client failed: " + e.getClass().getSimpleName());
+      } finally {
+        if (child != null) child.destroy();
+        client = null;
+      }
+      if (running) android.os.SystemClock.sleep(3000);
+    }
+  }
+
+  void musicFocusLoop() {
+    AudioManager audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+    while (running) {
+      AudioManager.OnAudioFocusChangeListener focus = change -> {};
+      boolean held = false;
+      try (LocalSocket s = musicSocket.accept()) {
+        if (s.getPeerCredentials().getUid() != android.os.Process.myUid()) continue;
+        held =
+            audio.requestAudioFocus(focus, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+                == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        player.handoffActive = held;
+        s.getOutputStream().write(held ? 1 : 0);
+        if (held) {
+          s.setSoTimeout(19000);
+          s.getInputStream().read();
+        }
+      } catch (IOException e) {
+        if (running) Log.w(TAG, "music focus connection closed");
+      } finally {
+        if (held) {
+          audio.abandonAudioFocus(focus);
+          player.finishHandoff();
+        }
+      }
+    }
+  }
+
+  @Override
+  public int onStartCommand(Intent intent, int flags, int id) {
+    return START_STICKY;
+  }
+
+  @Override
+  public IBinder onBind(Intent intent) {
+    return null;
+  }
+
+  @Override
+  public void onDestroy() {
+    running = false;
+    if (nativeMusic != null) nativeMusic.close();
+    Process child = client;
+    if (child != null) child.destroy();
+    if (musicSocket != null) {
+      try {
+        musicSocket.close();
+      } catch (IOException ignored) {
+      }
+    }
+    if (player != null) player.shutdown();
+    super.onDestroy();
+  }
+}
