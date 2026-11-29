@@ -1,0 +1,199 @@
+{
+  "format_version": 1,
+  "model": "S12A",
+  "language": "zh-CN",
+  "start": "identify",
+  "usage": "先确定设备状态，从对应入口继续。commands 仅为所属环境的示例；尖括号内的值由本机实际配置提供。检查成功条件后再选择 next 分支。",
+  "references": {
+    "stock": "docs/s12a-stock.md",
+    "deployment": "docs/s12a.md",
+    "serial_decoder": "scripts/s12a-ttl-image.py",
+    "ssh_backup": "scripts/s12a-backup.py",
+    "single_room": "examples/ha.s12a-single.example.json",
+    "two_rooms": "examples/ha.example.json",
+    "renderer": "scripts/render-ha.py",
+    "package": "packages/XIAOSEEK-S12A.tar.gz",
+    "checksums": "packages/SHA256SUMS"
+  },
+  "private_inputs": "私钥、设备分区镜像、原始串口日志、账号密码、Webhook 和模型令牌保存在部署者本地。记录公钥指纹和散列即可。",
+  "steps": [
+    {
+      "id": "identify",
+      "inputs": [
+        "本机型号、当前可用的维护入口",
+        "部署范围：单机或双房间"
+      ],
+      "check": "记录 S12A 型号依据。已有 SSH 时核实账号权限、当前根分区、/data 挂载。",
+      "next": {
+        "已有可用管理员 SSH": "inspect",
+        "原厂无 SSH": "serial",
+        "型号无法确认": "blocked"
+      }
+    },
+    {
+      "id": "serial",
+      "reference": "stock",
+      "section": 1,
+      "inputs": [
+        "主板标识、经确认的接口电平与线序",
+        "本机 USB-TTL 端口"
+      ],
+      "check": "音箱原配供电，GND 共地、TX/RX 交叉、电源针悬空。115200 8N1 无流控；能读取启动输出并收到维护终端的正常回应。",
+      "next": {
+        "已识别型号和分区表": "backup",
+        "电平、线序或入口不明": "blocked"
+      }
+    },
+    {
+      "id": "backup",
+      "reference": "stock",
+      "section": 2,
+      "inputs": [
+        "本机分区布局",
+        "各命名分区的两次独立读取和本地私有输出目录"
+      ],
+      "check": "每个镜像的长度符合本机分区表，两次从设备读取的 SHA-256 一致；记录 ECC、短读和坏块。两次计算同一文件不能作为独立读回。",
+      "commands": [
+        {
+          "context": "管理电脑，针对已捕获的单分区 md.b 日志",
+          "example": "python scripts/s12a-ttl-image.py <分区名> <第二次读取日志> <新的输出文件> --ram <实际RAM地址> --sha256 <首次读取的SHA256>"
+        }
+      ],
+      "next": {
+        "备份完整": "provision",
+        "坏块映射不明、短读或散列不符": "blocked"
+      }
+    },
+    {
+      "id": "provision",
+      "reference": "stock",
+      "section": 3,
+      "inputs": [
+        "目标板型、固件来源、适用槽和可信 SHA-256",
+        "固件支持的首次配置方式及部署者自己的登录凭据"
+      ],
+      "check": "通过固件支持的配置流程登记本人的公钥，或由维护系统签发首次登录凭据。样机 key3 镜像仅信任原作者的密钥。仓库里的 XiaoSeek tar.gz 是应用安装包。",
+      "next": {
+        "已有合法维护系统且已启用 SSH": "first_login",
+        "已取得兼容维护镜像、恢复手段及本人的首次登录凭据": "readback",
+        "只有零售机或作者专用镜像，缺少可用的首次配置流程": "blocked"
+      }
+    },
+    {
+      "id": "readback",
+      "reference": "stock",
+      "section": 4,
+      "check": "依据本板维护流程核对装载长度及目标分区；写完从 NAND 重新读回，字节数和 SHA-256 与源镜像一致。记录实启槽；把默认槽切换与临时试启动分别记录。",
+      "next": {
+        "读回和启动均成功": "first_login",
+        "来源、目标、读回或启动结果不确定": "blocked"
+      }
+    },
+    {
+      "id": "first_login",
+      "reference": "stock",
+      "section": 5,
+      "inputs": [
+        "路由器 DHCP 租约或实际地址",
+        "经独立途径核对的 SSH 主机指纹",
+        "部署者自己的管理账号与凭据"
+      ],
+      "check": "独立新连接登录成功，确认 micocfg_model 返回 S12A。区分设备主机指纹和用户公钥指纹。",
+      "next": {
+        "登录成功": "inspect",
+        "登录失败或主机指纹未核实": "blocked"
+      }
+    },
+    {
+      "id": "inspect",
+      "reference": "deployment",
+      "section": 1,
+      "commands": [
+        {
+          "context": "管理电脑，已配置 SSH 别名 s12a",
+          "example": "ssh s12a 'id -u; micocfg_model; fw_env -g boot_part; cat /proc/mounts'"
+        }
+      ],
+      "check": "确认管理权限、S12A、兼容的语音和 ALSA 工具，以及可写的 /data。",
+      "next": {
+        "通过": "configure",
+        "不匹配": "blocked"
+      }
+    },
+    {
+      "id": "configure",
+      "reference": "deployment",
+      "section": 2,
+      "inputs": [
+        "每台音箱的 HA 原生播放器、播报实体、对话传感器和 MA 播放器",
+        "模型、曲库、独立 webhook；跨房间还需目标房间"
+      ],
+      "commands": [
+        {
+          "context": "管理电脑，仓库根目录",
+          "example": "python scripts/render-ha.py <本地映射.json> --out <新输出目录>"
+        }
+      ],
+      "check": "选用 single_room 或 two_rooms 示例。加载生成的 HA 包并完成配置校验；Sendspin 首次注册后可回填播放器映射。",
+      "next": {
+        "已准备部署配置": "install",
+        "必要实体或集成缺失": "blocked"
+      }
+    },
+    {
+      "id": "install",
+      "reference": "deployment",
+      "section": 3,
+      "commands": [
+        {
+          "context": "管理电脑，Linux 或 WSL，仓库根目录",
+          "example": "(cd packages && sha256sum -c SHA256SUMS)"
+        },
+        {
+          "context": "音箱，已完成传包、解包及安装并填入 config.json",
+          "example": "sh /data/xiaoseek-s12a/launch.sh -check"
+        }
+      ],
+      "check": "执行指南中的二进制传包和 install.sh。用本机配置运行自检，检查实际混音器和语音日志。",
+      "next": {
+        "通过": "service",
+        "校验或自检失败": "blocked"
+      }
+    },
+    {
+      "id": "service",
+      "reference": "deployment",
+      "section": 4,
+      "check": "按固件支持的开机入口启动 procd 服务，确认 running。分别记录进程退出后的新 PID 和设备重启后自行恢复的结果。",
+      "next": {
+        "通过": "acceptance",
+        "只有手动启动成功": "blocked"
+      }
+    },
+    {
+      "id": "acceptance",
+      "reference": "deployment",
+      "section": 5,
+      "check": "真人验证原生问答、明确失败后仅补答一次、多轮会话和完整歌曲。双房间还要在源房间下指令、在目标房间听到音乐，再验证停止。记录 HA 跟踪和实际听感。",
+      "next": {
+        "所选场景有实测证据": "verified",
+        "仍需真人或设备验证": "pending"
+      }
+    },
+    {
+      "id": "verified",
+      "terminal": true,
+      "report": "列出已验证的场景、设备型号、固件标识、软件提交和剩余限制。"
+    },
+    {
+      "id": "pending",
+      "terminal": true,
+      "report": "记录最近通过的一步，以及仍需验证的具体场景。"
+    },
+    {
+      "id": "blocked",
+      "terminal": true,
+      "report": "写明停在哪一步、哪项条件缺失，以及恢复所需的信息。"
+    }
+  ]
+}

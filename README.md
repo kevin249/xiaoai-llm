@@ -67,6 +67,8 @@ flowchart TD
 
 **原厂 S12A 还没有 SSH？** 先看[接 TTL、备份七个分区、刷写读回和第一次 SSH 登录](docs/s12a-stock.md)。
 
+**让 AI 协助部署 S12A**：把[机器可读流程（原始 JSON）](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/docs/s12a-workflow.json)交给助手，并告诉它当前能否通过 SSH 登录、计划装一台还是两个房间。可以直接说：“从我的设备当前状态开始，按 JSON 的 `start` 和 `next` 查对应章节。逐步核对成功条件，最后列出实际通过的项目和仍缺的输入。” 流程中的文件路径均相对仓库根目录。
+
 **S12A 用户可从[单机及跨房间复现指南](docs/s12a.md)开始。** 指南包含设备确认、只读备份、HA 实体配置、开机自启、下载校验和逐项实机验收。
 
 ### 安装包下载
