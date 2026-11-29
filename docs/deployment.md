@@ -40,6 +40,8 @@ adb shell pm grant cn.xiaoseek.lx04 android.permission.READ_LOGS
 
 启动入口可用 `adb shell am start -n cn.xiaoseek.lx04/.Start`。允许该应用在当前固件中后台运行，然后分别检查前台服务、Sendspin 播放器在线状态和 HA 自动化。密钥和部署映射只保存在自己的配置中。调试日志可能包含实际语音文本，分享问题时只摘录去标识的事件类型和先后顺序。
 
+如果还需要在语音客户端被强停后通过 Wi-Fi 查看日志和请求启动，请另装对应机型的[独立恢复服务](recovery.md)。其配置文件和日志权限属于恢复包。
+
 ## 3. 在本地重建 APK
 
 [构建脚本](../scripts/build-voice.sh)适用于 Linux x86-64 或 WSL。准备 Go 1.24 或更高版本、JDK、Android API 28 的 android.jar、Android NDK（包含 ARMv7 的 API 27 和 28 编译器）、aapt、D8、apksigner、Java-WebSocket 1.5.7 和 slf4j-api 1.7.36。将 `aapt` 和 `apksigner` 加入 PATH，按脚本开头列出的变量提供各依赖路径。签名使用自己的 `SIGNING_STORE` 和 `SIGNING_PASS`，私钥保存在本地。

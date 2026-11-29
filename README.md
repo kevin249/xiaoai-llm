@@ -1,28 +1,39 @@
-# 小爱音箱接入 Home Assistant
+# 小爱不会答？让 DeepSeek 接着说。
 
-在小米 LX04 和 X08E 上保留原生小爱的唤醒和语音识别。用户可以用两条口令选择模型，用同一套 Home Assistant（HA）自动化点歌，也可以让 DeepSeek 在小爱明确表示「还不会」时补答一次。
+**小爱说「这个我还不会」的时候，你不用再掏手机，把问题问第二遍。** XiaoSeek 可以让音箱接着说「原生小爱不懂，大模型来回答」，把你刚才的问题交给 DeepSeek，再用这台音箱把答案念出来。
 
-| 用户怎么说 | 谁来处理 |
+这是给手里有 **小米 LX04 或 X08E**、已经在用 **Home Assistant** 的人做的改装。原来的小爱还在。你可以照常设闹钟，也可以点名和 ChatGPT 聊下去，或者让另一台音箱放自己曲库里的歌。
+
+[查看部署指南](docs/deployment.md) · [下载 LX04 语音 APK](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-LX04.apk) · [下载 X08E 语音 APK](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-X08E.apk)
+
+## 站在音箱前，你可以这样用
+
+| 你说 | 音箱怎么做 |
 | --- | --- |
-| 召唤大模型 | HA 把本次会话交给 DeepSeek |
-| 召唤 ChatGPT | HA 把本次会话交给 ChatGPT |
-| 播放……《风的来信》 | 客户端等用户补全歌名，HA 经 Music Assistant 搜索并交给目标音箱 |
-| 关闭 | 结束当前模型会话，停止目标音箱的音乐，抑制原生播放器延迟续播 |
+| **「设一个五分钟的计时器」** | 小爱照常执行。直接问问题，小爱能答也由它答。只有遇到已收录的「还不会」回复，才触发一次 DeepSeek 补答。 |
+| **「召唤 ChatGPT」** | 这一轮由 ChatGPT 回答，你可以接着追问。想找 DeepSeek 就说「召唤大模型」。两个代理分别在 HA 中配置。 |
+| **「让展厅播放……」** 停几秒，**「风的来信」** | 它等你补全歌名，再从落雪接入的曲库找整首。曲名里的「的」会保留，Music Assistant 把音轨交给你指定的音箱。 |
+| **「关闭」** | 结束当前模型会话，或停止音乐。停止点歌时同时处理原生播放器和 HA 播放器，防止小爱的试听稍后又响起来。 |
 
-上表使用虚构歌名。日常问答仍可由小爱处理。两条模型通路各用 HA 中配置的会话代理，模型名称和服务凭据均由部署者在 HA 中设置。
+「展厅」是可修改的音箱称呼，《风的来信》是虚构示例。能播放哪些歌取决于自己的曲库。
 
-## 阅读与下载
+## 选对安装包
 
-- [项目报告](docs/report.md)记录了两种机型遇到的问题、处理方式和验证边界。
-- [技术方案与流程图](docs/design.md)说明模型选择、点歌接管、跨音箱目标和一次性补答。
-- [部署与验收](docs/deployment.md)说明如何配置 HA、安装对应的 APK、核验签名并观察实机行为。
-- **公开版 2.8-public.1** · [LX04 APK](apk/XiaoSeek-LX04.apk) · [X08E APK](apk/XiaoSeek-X08E.apk) · [SHA-256 校验清单](apk/SHA256SUMS)
-- [客户端源码](clients/) · [HA 自动化模板](home-assistant/speaker.package.yaml.in) · [客户端构建脚本](scripts/build-voice.sh)
+**先装语音客户端**，按指南连接自己的 HA。点歌还需要 Music Assistant 和已接入的曲库。**独立恢复服务可选**，适合希望在语音客户端被系统强停后，通过局域网页面查看相关日志、点一下重新启动的人。
 
-两份 APK 均已从公开源码构建并通过 Android 签名校验。本次发布没有将公开版安装到实机上。实际使用还需配置本地 HA 实体、曲库和客户端权限。
+| 机型 | 语音客户端 · 2.8-public.1 | 独立恢复服务 · 1.1-public.1 |
+| --- | --- | --- |
+| LX04 · Android 8.1 | [下载客户端](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-LX04.apk) | [下载恢复服务](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-LX04-Recovery.apk) |
+| X08E · Android 9 | [下载客户端](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-X08E.apk) | [下载恢复服务](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-X08E-Recovery.apk) |
+
+部署需要已具备设备管理权限的兼容固件。公开包已构建并验签，路由与恢复服务通过离线测试。公开版在这两款固件上的重启恢复和播放听感仍待实机复验。[安装与验收](docs/deployment.md) · [恢复服务配置](docs/recovery.md) · [SHA-256 校验清单](apk/SHA256SUMS)
+
+## 看实现
+
+- [带流程图的技术方案](docs/design.md)画出了原生成功、一次性补答、主动召唤和音乐接管的不同路径。
+- [项目报告](docs/report.md)记录了抢答、停顿点歌、跨音箱误播和延迟续播的处理方式。
+- [语音客户端源码](clients/) · [恢复服务源码](recovery/) · [HA 自动化模板](home-assistant/speaker.package.yaml.in) · [APK 构建脚本](scripts/build-voice.sh)
 
 ## 致谢
 
-感谢 Goldloli 和 XiaoSeek 的贡献者公开 LX04 客户端及设备端语音接入经验。本项目从其工作出发，保留来源声明，并将两种机型的适配和 HA 路由整理为可独立配置的版本。[XiaoSeek LX04](https://github.com/Goldloli/xiaoai-deepseek-lx04) · [来源与许可](NOTICE)
-
-感谢 open-speaker-llm 项目记录在 S12A 上保留原生唤醒、利用原生问答记录让大模型接续回答的探索过程。该记录为本项目设计「小爱还不会」补答提供了参考。[小米 AI 音箱探索历程](https://github.com/open-speaker-llm/xiaomi_ai_llm/blob/main/docs/history/journey.md)
+感谢 Goldloli 和 XiaoSeek 的贡献者公开 LX04 客户端与设备端语音接入经验，本项目在其基础上适配两种机型并接入 HA。感谢 open-speaker-llm 记录 S12A 上从原生问答接续大模型的探索过程，为一次性补答设计提供了参考。[XiaoSeek LX04](https://github.com/Goldloli/xiaoai-deepseek-lx04) · [小米 AI 音箱探索历程](https://github.com/open-speaker-llm/xiaomi_ai_llm/blob/main/docs/history/journey.md) · [来源与许可](NOTICE)

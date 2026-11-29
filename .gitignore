@@ -9,3 +9,5 @@ generated/
 bridge.json
 secrets.yaml
 __pycache__/
+recovery.json
+*.p12

@@ -1,0 +1,5 @@
+{
+  "listen": "SPEAKER_LAN_IPV4:PORT",
+  "subnet": "LAN_NETWORK/PREFIX_LENGTH",
+  "gateway": "ROUTER_LAN_IPV4"
+}
