@@ -65,6 +65,8 @@ flowchart TD
 2. **写入本机配置**：按 [部署指南](docs/deployment.md) 配置音箱的 HA Webhook 与 Sendspin 地址。
 3. **导入 HA 自动化**：使用 [自动化模板](home-assistant/speaker.package.yaml.in) 与渲染脚本接入你的实体与模型。
 
+**原厂 S12A 还没有 SSH？** 先看[接 TTL、备份七个分区、刷写读回和第一次 SSH 登录](docs/s12a-stock.md)。
+
 **S12A 用户可从[单机及跨房间复现指南](docs/s12a.md)开始。** 指南包含设备确认、只读备份、HA 实体配置、开机自启、下载校验和逐项实机验收。
 
 ### 安装包下载
