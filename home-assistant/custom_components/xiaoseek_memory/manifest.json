@@ -1,0 +1,8 @@
+{
+  "domain": "xiaoseek_memory",
+  "name": "XiaoSeek Family Memory",
+  "version": "0.1.0",
+  "documentation": "https://github.com/kevin249/xiaoai-llm",
+  "codeowners": [],
+  "iot_class": "local_push"
+}

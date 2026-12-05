@@ -4,8 +4,31 @@ import (
 	"context"
 	"encoding/json"
 	"os/exec"
+	"regexp"
 	"time"
 )
+
+// The firmware logs the dialog ID on both sides of its TTS playback group.
+// AIVS FinishSpeakStream and Dialog.Finish can precede actual sound output.
+var playerGroupLine = regexp.MustCompile(` mediaplayer\[[0-9]+\]: next_command start,prev_item->dialog_id is ([0-9a-f]{32}), prev_item->media_src is [^,]*, prev_item->play_action is alarm(start|stop),`)
+
+func followPlayerLog(ctx context.Context, emit func(message)) {
+	var cursor logCursor
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		cursor.poll("/var/log/messages", func(line []byte) {
+			if match := playerGroupLine.FindSubmatch(line); match != nil {
+				emit(message{Kind: "player-group", Text: string(match[2]), DialogID: string(match[1])})
+			}
+		})
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
 
 func nativePlayStatus(ctx context.Context) (int, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 1100*time.Millisecond)
@@ -52,6 +75,7 @@ func decodePlayStatus(data []byte) (int, bool) {
 // only a request; the native preview can restart after the player's first pause.
 func watchNative(ctx context.Context, in <-chan message, out func(message)) {
 	var speech, preview, playing bool
+	var speechID, previewID string
 	var changed, timeToStop time.Time
 	var idle int
 	tick := time.NewTicker(400 * time.Millisecond)
@@ -63,10 +87,16 @@ func watchNative(ctx context.Context, in <-chan message, out func(message)) {
 		case m := <-in:
 			switch {
 			case m.Kind == "speak":
+				if speechID != m.DialogID {
+					playing = false
+				}
+				speechID = m.DialogID
 				speech = true
 				changed = time.Now()
 				idle = 0
 			case m.Kind == "playback" && m.Text == "preview-start":
+				previewID = m.DialogID
+				speechID = ""
 				preview = true
 				changed = time.Now()
 				idle = 0
@@ -90,10 +120,10 @@ func watchNative(ctx context.Context, in <-chan message, out func(message)) {
 				if !playing {
 					playing = true
 					if speech {
-						out(message{"playback", "tts-start"})
+						out(message{Kind: "playback", Text: "tts-start", DialogID: speechID})
 					} else if !preview {
 						preview = true
-						out(message{"playback", "preview-start"})
+						out(message{Kind: "playback", Text: "preview-start"})
 					}
 				}
 				continue
@@ -103,12 +133,18 @@ func watchNative(ctx context.Context, in <-chan message, out func(message)) {
 				continue
 			}
 			if preview {
-				out(message{"playback", "preview-end"})
+				out(message{Kind: "playback", Text: "preview-end", DialogID: previewID})
 			}
 			if speech {
-				out(message{"playback", "tts-end"})
+				if playing {
+					out(message{Kind: "playback", Text: "tts-end", DialogID: speechID})
+				} else {
+					out(message{Kind: "playback", Text: "tts-idle"})
+				}
 			}
 			playing, speech, preview = false, false, false
+			speechID = ""
+			previewID = ""
 		}
 	}
 }

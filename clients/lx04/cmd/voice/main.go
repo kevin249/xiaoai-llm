@@ -132,6 +132,11 @@ func main() {
 		for scan.Scan() {
 			line := scan.Text()
 			e := devicevoice.ParseEvent(line)
+			if lx04 && strings.Contains(line, "/MICO.speech(") &&
+				(strings.HasSuffix(line, "[AsrTtsCard] onWakeupWithoutSound") ||
+					strings.Contains(line, "[AsrTtsCard] onWakeup, isVoiceWakeup=true,")) {
+				e = devicevoice.Event{Kind: "room-wake"}
+			}
 			if e.Kind == "" && lx04 {
 				if event := lx04PlaybackEvent(line); event != "" {
 					e = devicevoice.Event{Kind: "playback", Text: event}
@@ -147,9 +152,15 @@ func main() {
 		}
 	}()
 	client := http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	local := newModelDialog(ctx, endpoint, filepath.Dir(file))
 	var musicID string
+	var follow followupTurn
 	post := func(kind, text, route, artist string) bool {
-		body, _ := json.Marshal(map[string]string{"kind": kind, "text": text, "route": route, "artist": artist, "request_id": musicID})
+		requestID := musicID
+		if kind == "summon" || kind == "question" {
+			requestID = follow.turn
+		}
+		body, _ := json.Marshal(map[string]string{"kind": kind, "text": text, "route": route, "artist": artist, "request_id": requestID})
 		resp, err := client.Post(endpoint, "application/json", bytes.NewReader(body))
 		if err != nil {
 			return false
@@ -172,6 +183,7 @@ func main() {
 		case <-ctx.Done():
 			return
 		case now := <-tick.C:
+            if local != nil { local.tick(now,gate.Restore,!handoff.started.IsZero() || now.Before(titleWait.until) || !closingVoiceUntil.IsZero()) }
 			if !titleWait.until.IsZero() {
 				if !now.Before(titleWait.until) {
 					titleWait = songTitleWait{}
@@ -247,7 +259,23 @@ func main() {
 				return
 			}
 			now := time.Now()
-			if e.Kind == "playback" {
+			if e.Kind == "room-wake" {
+				if local != nil && local.phase == "render" && local.audioPath != "" {
+					thread := local.conversation
+					local.reset()
+					local.conversation = thread
+					local.phase, local.until = "listen", now.Add(13*time.Second)
+					log.Print("dialog rated answer interrupted by physical wake")
+				}
+				continue
+			}
+			if local != nil {local.event(e.Kind,e.Text,now)}
+            if e.Kind == "playback" {
+				if digest := follow.playback(e.Text); digest != "" && now.Before(sessionUntil) &&
+					confirmFollowup(ctx, &client, endpoint, follow.turn, digest) {
+					listening = time.Now().Add(13 * time.Second)
+					sessionUntil = time.Now().Add(90 * time.Second)
+				}
 				if now.Before(titleWait.until) {
 					switch e.Text {
 					case "asr-silence":
@@ -274,6 +302,7 @@ func main() {
 				continue
 			}
 			if e.Kind == "speak" {
+				follow.speak(e.Text, speakerTalking || !now.Before(sessionUntil))
 				handoff.feedback = false
 				if strings.HasPrefix(e.Text, "洛雪没有找到") || strings.HasPrefix(e.Text, "洛雪找到了不同歌手") {
 					if !handoff.started.IsZero() {
@@ -312,8 +341,10 @@ func main() {
 				remote := peerMusicRequest(q, titleWait.peer && now.Before(titleWait.until))
 				if remote.kind != "" {
 					lastPeerUtterance, lastPeerAt = q, now
-					if post(remote.kind, remote.title, "", remote.artist) {
+					if local != nil {local.reset()}
+                    if post(remote.kind, remote.title, "", remote.artist) {
 						fmt.Println("NATIVE_MUSIC_BLOCK")
+						follow = followupTurn{}
 						listening, sessionUntil, closingVoiceUntil = time.Time{}, time.Time{}, time.Time{}
 						handoff = musicHandoff{}
 						music.stop()
@@ -340,7 +371,7 @@ func main() {
 			}
 			words := songWords(q)
 			barePlay := words == "播放" || words == "请播放"
-			modelListening := now.Before(listening)
+			modelListening := now.Before(listening) || local != nil && local.phase == "listen"
 			if now.Before(titleWait.until) && !barePlay && !modelListening {
 				q = pendingTitleQuery(q)
 			}
@@ -359,6 +390,7 @@ func main() {
 			}
 			if lx04 && barePlay && !modelListening {
 				handoff = musicHandoff{}
+				follow = followupTurn{}
 				closingVoiceUntil, sessionUntil = time.Time{}, time.Time{}
 				music.stop()
 				titleWait.begin(now)
@@ -377,6 +409,8 @@ func main() {
 				}
 			}
 			if stop := roomMusicStop(q); lx04 && stop != "" {
+                if local != nil {if local.phase!=""{sessionUntil=now.Add(5*time.Second)};local.reset()}
+				follow = followupTurn{}
 				fmt.Println("NATIVE_MUSIC_CLOSED")
 				pending := !handoff.started.IsZero() && !handoff.restored && !handoff.failed
 				state := ""
@@ -408,6 +442,20 @@ func main() {
 				continue
 			}
 			route, q := parseSummon(q)
+            if local != nil {
+                if route != "" || local.phase == "listen" {
+                    if route == "" {
+                        switch q {case "退出","结束对话","退出大模型","退出吧","再见","拜拜": local.reset();listening=time.Time{};continue}
+                    }
+                    // A new explicit turn owns speech until the local player hands it back.
+                    listening=time.Time{};sessionUntil=time.Time{}
+                    handoff=musicHandoff{}; music.stop()
+                    if gate.Mute()==nil {mutedUntil=now.Add(1400*time.Millisecond)}
+                    local.request(route,q,now)
+                    continue
+                }
+                if title!="" || barePlay {local.reset()}
+            }
 			kind := "summon"
 			if title != "" {
 				kind, q = "music", title
@@ -452,7 +500,13 @@ func main() {
 			if muteFor > 0 && gate.Mute() == nil {
 				mutedUntil = now.Add(muteFor)
 			}
+			if kind == "summon" || kind == "question" {
+				follow.begin(now)
+			} else {
+				follow = followupTurn{}
+			}
 			if !post(kind, q, route, artist) {
+				follow = followupTurn{}
 				handoff = musicHandoff{}
 				music.stop()
 				gate.Restore()

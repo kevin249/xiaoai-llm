@@ -1,0 +1,51 @@
+set_rate:
+  name: 设置音箱语速
+  fields:
+    room: &room
+      name: 音箱标识
+      required: true
+      selector:
+        text: {}
+    speed:
+      name: 模型回答的播放倍速
+      required: true
+      default: 1.0
+      selector:
+        number:
+          min: 0.5
+          max: 1.5
+          step: 0.1
+          mode: slider
+history:
+  name: 查看家庭对话
+  fields:
+    room:
+      name: 按音箱筛选
+      selector:
+        text: {}
+    model:
+      name: 按模型筛选
+      selector:
+        select:
+          options: [chatgpt, deepseek]
+recall:
+  name: 检索家庭记忆
+  fields:
+    question:
+      name: 想查的内容
+      required: true
+      selector:
+        text: {}
+forget:
+  name: 删除指定问答
+  fields:
+    room: *room
+    turn:
+      name: 轮次编号
+      required: true
+      selector:
+        text: {}
+remember:
+  name: 保存一轮问答
+playback:
+  name: 为本轮准备模型语音

@@ -1,0 +1,11 @@
+{
+  "domain": "xiaoseek_followup",
+  "name": "XiaoSeek follow-up",
+  "version": "1.0.0",
+  "dependencies": [
+    "webhook"
+  ],
+  "codeowners": [],
+  "documentation": "https://github.com/kevin249/xiaoai-llm",
+  "iot_class": "local_push"
+}

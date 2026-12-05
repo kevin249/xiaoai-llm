@@ -18,7 +18,7 @@ type message struct {
 	Text string
 }
 
-var summonPrefix = regexp.MustCompile(`(?i)^(?:小爱同学[\s　，,。:：？！?!]*)?(?:(?:召[唤换]|问|揾|请教|换|稳)大模型|(?:召[唤换])[\s　]*chat[\s　]*g[\s　]*p[\s　]*t)`)
+var summonPrefix = regexp.MustCompile(`(?i)^(?:小爱同学[\s　，,。:：？！?!]*)?(?:(?:召[唤换]|问|揾|请教|换|稳)大模型|(?:召[唤换])[\s　]*(?:deep[\s　]*seek|深度求索)|(?:召[唤换])[\s　]*chat[\s　]*g[\s　]*p[\s　]*t)`)
 var songRequest = regexp.MustCompile(`^(?:小爱同学[\s　，,。:：？！?!]*)?(?:请)?播放[\s　]*(.{1,220})$`)
 
 func parseSong(text string) (artist, title string) {
@@ -76,9 +76,15 @@ type playbackGuard interface {
 
 func runSession(ctx context.Context, events <-chan message, endpoint, dir string, gate volumeGuard, music playbackGuard, x08e bool, nativeCommand func(string) bool) {
 	client := http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	local := newModelDialog(ctx, endpoint, dir)
 	var musicID string
+	var follow followupTurn
 	post := func(kind, text, route, artist string) bool {
-		body, _ := json.Marshal(map[string]string{"kind": kind, "text": text, "route": route, "artist": artist, "request_id": musicID})
+		requestID := musicID
+		if kind == "summon" || kind == "question" {
+			requestID = follow.turn
+		}
+		body, _ := json.Marshal(map[string]string{"kind": kind, "text": text, "route": route, "artist": artist, "request_id": requestID})
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
 			return false
@@ -107,6 +113,9 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 		case <-ctx.Done():
 			return
 		case now := <-tick.C:
+			if local != nil {
+				local.tick(now, gate.Restore, !handoff.started.IsZero() || now.Before(titleWait.until) || !closingVoiceUntil.IsZero())
+			}
 			if !titleWait.until.IsZero() {
 				if !now.Before(titleWait.until) {
 					titleWait = songTitleWait{}
@@ -182,7 +191,7 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				}
 				continue
 			}
-			if !mutedUntil.IsZero() && now.After(mutedUntil) {
+			if !mutedUntil.IsZero() && now.After(mutedUntil) && (local == nil || local.nativeGate.id == "" && !local.card.hold(now)) {
 				if gate.Restore() == nil {
 					mutedUntil = time.Time{}
 				}
@@ -192,7 +201,78 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				return
 			}
 			now := time.Now()
+			var finalID string
+			switch e.Kind {
+			case "room-quiet-dispatched", "room-quiet-failed", "room-quiet-returned", "room-player-stopped":
+				if local != nil {
+					local.quietEvent(e.Kind, e.Text)
+				}
+				continue
+			case "card-play", "card-source", "card-activity", "card-release", "card-stopped", "card-finished", "card-exhausted":
+				if local != nil {
+					local.card.event(e.Kind, e.Text, now)
+				}
+				continue
+			case "room-wake":
+				if x08e && local != nil {
+					local.interruptAnswer(now, e.Text == "voice")
+				}
+				if local != nil && local.interruptMute() {
+					// Release now, before the firmware plays the wake acknowledgement.
+					mutedUntil = now
+					if gate.Restore() == nil {
+						mutedUntil = time.Time{}
+					}
+				}
+				continue
+			case "room-player":
+				if local != nil {
+					local.playerStart(e.Text)
+				}
+				continue
+			case "room-partial":
+				if local != nil {
+					local.allowCapture(e.Text)
+				}
+				continue
+			case "room-finish":
+				if local != nil {
+					local.nativeGate.instruction(e.Kind, e.Text)
+				}
+				continue
+			case "room-cue":
+				if local != nil {
+					local.cueResult(e.Text, now)
+				}
+				continue
+			case "room-speak", "room-final":
+				id, value, ok := strings.Cut(e.Text, "\n")
+				if !ok {
+					continue
+				}
+				if e.Kind == "room-speak" {
+					if local != nil {
+						local.speakID = id
+						local.nativeGate.instruction(e.Kind, id)
+					}
+					e = message{"speak", value}
+				} else {
+					finalID = id
+					if local != nil && local.card.turn != "" && local.card.turn != id {
+						local.card.clear()
+					}
+					e = message{"query", value}
+				}
+			}
+			if local != nil {
+				local.event(e.Kind, e.Text, now)
+			}
 			if e.Kind == "playback" {
+				if digest := follow.playback(e.Text); digest != "" && now.Before(sessionUntil) &&
+					confirmFollowup(ctx, &client, endpoint, follow.turn, digest) {
+					listening = time.Now().Add(13 * time.Second)
+					sessionUntil = time.Now().Add(90 * time.Second)
+				}
 				if now.Before(titleWait.until) {
 					switch e.Text {
 					case "asr-silence":
@@ -221,6 +301,7 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				continue
 			}
 			if e.Kind == "speak" {
+				follow.speak(e.Text, speakerTalking || !now.Before(sessionUntil))
 				handoff.feedback = false
 				if strings.HasPrefix(e.Text, "洛雪没有找到") || strings.HasPrefix(e.Text, "洛雪找到了不同歌手") {
 					if !handoff.started.IsZero() {
@@ -252,6 +333,19 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				continue
 			}
 			q := strings.TrimSpace(e.Text)
+			if androidRoom && local != nil {
+				route, _ := parseSummon(q)
+				// The untagged Android mirror can arrive twice. Only a final
+				// result carrying the originating dialog ID may own a model turn.
+				if finalID == "" && (local.phase != "" || route != "") {
+					continue
+				}
+				if local.phase != "" && roomMusicStop(q) == "" {
+					if local.phase != "listen" || !local.allowCapture(finalID) {
+						continue
+					}
+				}
+			}
 			if androidRoom {
 				if q == lastPeerUtterance && now.Sub(lastPeerAt) < 2*time.Second {
 					continue
@@ -259,8 +353,12 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				remote := peerMusicRequest(q, titleWait.peer && now.Before(titleWait.until))
 				if remote.kind != "" {
 					lastPeerUtterance, lastPeerAt = q, now
+					if local != nil {
+						local.reset()
+					}
 					if post(remote.kind, remote.title, "", remote.artist) {
 						fmt.Println("NATIVE_MUSIC_BLOCK")
+						follow = followupTurn{}
 						listening, sessionUntil, closingVoiceUntil = time.Time{}, time.Time{}, time.Time{}
 						handoff = musicHandoff{}
 						music.stop()
@@ -288,6 +386,7 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 			words := songWords(q)
 			if nativeCommand != nil && nativeCommand(words) {
 				titleWait = songTitleWait{}
+				follow = followupTurn{}
 				listening, sessionUntil, closingVoiceUntil = time.Time{}, time.Time{}, time.Time{}
 				music.stop()
 				handoff = musicHandoff{}
@@ -299,7 +398,7 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				continue
 			}
 			barePlay := words == "播放" || words == "请播放"
-			modelListening := now.Before(listening)
+			modelListening := now.Before(listening) || local != nil && local.phase == "listen"
 			if now.Before(titleWait.until) && !barePlay && !(androidRoom && modelListening) {
 				q = pendingTitleQuery(q)
 			}
@@ -318,6 +417,7 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 			}
 			if x08e && barePlay && !now.Before(listening) {
 				handoff = musicHandoff{}
+				follow = followupTurn{}
 				closingVoiceUntil, sessionUntil = time.Time{}, time.Time{}
 				music.stop()
 				titleWait.begin(now)
@@ -338,6 +438,13 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				}
 			}
 			if stop := roomMusicStop(q); x08e && stop != "" {
+				if local != nil {
+					if local.phase != "" {
+						sessionUntil = now.Add(5 * time.Second)
+					}
+					local.reset()
+				}
+				follow = followupTurn{}
 				if androidRoom {
 					fmt.Println("NATIVE_MUSIC_CLOSED")
 				}
@@ -376,6 +483,49 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				continue
 			}
 			route, q := parseSummon(q)
+			if local != nil {
+				if route != "" || local.phase == "listen" {
+					if route == "" {
+						switch q {
+						case "退出", "结束对话", "退出大模型", "退出吧", "再见", "拜拜":
+							local.reset()
+							listening = time.Time{}
+							continue
+						}
+					}
+					// A new explicit turn owns speech until the local player hands it back.
+					listening = time.Time{}
+					sessionUntil = time.Time{}
+					handoff = musicHandoff{}
+					music.stop()
+					if androidRoom {
+						if gate.Mute() != nil {
+							local.reset()
+							log.Print("dialog mute failed; no microphone")
+							continue
+						}
+						mutedUntil = now
+						previous := local.phase
+						local.request(route, q, now)
+						if local.phase != "" {
+							local.card = roomCard{turn: finalID, until: now.Add(90 * time.Second)}
+							local.nativeGate = nativeReplyGate{id: finalID, deadline: now.Add(12 * time.Second)}
+							if previous == "listen" {
+								log.Print("dialog user final accepted")
+							}
+						}
+					} else {
+						if gate.Mute() == nil {
+							mutedUntil = now.Add(1400 * time.Millisecond)
+						}
+						local.request(route, q, now)
+					}
+					continue
+				}
+				if title != "" || barePlay {
+					local.reset()
+				}
+			}
 			kind := "summon"
 			if title != "" && !now.Before(listening) {
 				kind, q = "music", title
@@ -420,7 +570,13 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 			if muteFor > 0 && gate.Mute() == nil {
 				mutedUntil = now.Add(muteFor)
 			}
+			if kind == "summon" || kind == "question" {
+				follow.begin(now)
+			} else {
+				follow = followupTurn{}
+			}
 			if !post(kind, q, route, artist) {
+				follow = followupTurn{}
 				handoff = musicHandoff{}
 				music.stop()
 				gate.Restore()

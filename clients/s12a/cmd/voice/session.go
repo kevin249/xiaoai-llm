@@ -13,11 +13,12 @@ import (
 )
 
 type message struct {
-	Kind string
-	Text string
+	Kind     string
+	Text     string
+	DialogID string
 }
 
-var summonPrefix = regexp.MustCompile(`(?i)^(?:小爱同学[\s　，,。:：？！?!]*)?(?:(?:召[唤换]|问|揾|请教|换|稳)大模型|(?:召[唤换])[\s　]*chat[\s　]*g[\s　]*p[\s　]*t)`)
+var summonPrefix = regexp.MustCompile(`(?i)^(?:小爱同学[\s　，,。:：？！?!]*)?(?:(?:召[唤换]|问|揾|请教|换|稳)大模型|(?:召[唤换])[\s　]*(?:deep[\s　]*seek|深度求索)|(?:召[唤换])[\s　]*chat[\s　]*g[\s　]*p[\s　]*t)`)
 var songRequest = regexp.MustCompile(`^(?:小爱同学[\s　，,。:：？！?!]*)?(?:请)?播放[\s　]*(.{1,220})$`)
 
 func parseSong(text string) (artist, title string) {
@@ -76,9 +77,27 @@ type playbackGuard interface {
 func runSession(ctx context.Context, events <-chan message, endpoint, dir string, gate volumeGuard, music playbackGuard, x08e bool, nativeCommand func(string) bool, peerRoom string) {
 	peerRequest := newPeerRequest(peerRoom)
 	client := http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	local := newModelDialog(ctx, endpoint, dir)
+	releaseDialog := func() {
+		if local == nil {
+			return
+		}
+		local.reset()
+		if local.audio != nil {
+			if err := local.audio.restore(); err != nil {
+				log.Print("dialog audio restore failed: ", err)
+			}
+		}
+	}
+	defer releaseDialog()
 	var musicID string
+	var follow followupTurn
 	post := func(kind, text, route, artist string) bool {
-		body, _ := json.Marshal(map[string]string{"kind": kind, "text": text, "route": route, "artist": artist, "request_id": musicID})
+		requestID := musicID
+		if kind == "summon" || kind == "question" {
+			requestID = follow.turn
+		}
+		body, _ := json.Marshal(map[string]string{"kind": kind, "text": text, "route": route, "artist": artist, "request_id": requestID})
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
 			return false
@@ -107,6 +126,9 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 		case <-ctx.Done():
 			return
 		case now := <-tick.C:
+			if local != nil {
+				local.tick(now, gate.Restore, !handoff.started.IsZero() || now.Before(titleWait.until) || !closingVoiceUntil.IsZero())
+			}
 			if !titleWait.until.IsZero() {
 				if !now.Before(titleWait.until) {
 					titleWait = songTitleWait{}
@@ -192,7 +214,31 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				return
 			}
 			now := time.Now()
+			if local != nil && local.audio != nil {
+				local.trackFirmware(e)
+				if e.Kind == "query" && !local.acceptQuery(e) {
+					continue
+				}
+			}
+			if e.Kind == "partial" || e.Kind == "wake" || e.Kind == "player-group" {
+				continue
+			}
+			if e.Kind == "finish" {
+				e.Kind = "playback"
+			}
+			if local != nil {
+				local.event(e.Kind, e.Text, now)
+			}
 			if e.Kind == "playback" {
+				if digest := follow.playback(e.Text); digest != "" && now.Before(sessionUntil) &&
+					confirmFollowup(ctx, &client, endpoint, follow.turn, digest) {
+					listening = time.Now().Add(13 * time.Second)
+					sessionUntil = time.Now().Add(90 * time.Second)
+				}
+				if e.Text == "tts-idle" {
+					follow.speak("", true)
+					e.Text = "tts-end"
+				}
 				if now.Before(titleWait.until) {
 					switch e.Text {
 					case "asr-silence":
@@ -221,6 +267,7 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				continue
 			}
 			if e.Kind == "speak" {
+				follow.speak(e.Text, speakerTalking || !now.Before(sessionUntil))
 				handoff.feedback = false
 				if strings.HasPrefix(e.Text, "洛雪没有找到") || strings.HasPrefix(e.Text, "洛雪找到了不同歌手") {
 					if !handoff.started.IsZero() {
@@ -252,6 +299,9 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				continue
 			}
 			q := strings.TrimSpace(e.Text)
+			if local != nil && local.phase == "listen" && sameSpeech(q) == "小爱同学" {
+				continue
+			}
 			if x08e {
 				if q == lastBedroomUtterance && now.Sub(lastBedroomAt) < 2*time.Second {
 					continue
@@ -259,8 +309,10 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				remote := peerRequest(q, titleWait.bedroom && now.Before(titleWait.until))
 				if remote.kind != "" {
 					lastBedroomUtterance, lastBedroomAt = q, now
+					releaseDialog()
 					if post(remote.kind, remote.title, "", remote.artist) {
 						fmt.Println("NATIVE_MUSIC_BLOCK")
+						follow = followupTurn{}
 						listening, sessionUntil, closingVoiceUntil = time.Time{}, time.Time{}, time.Time{}
 						handoff = musicHandoff{}
 						music.stop()
@@ -287,7 +339,11 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 			}
 			words := songWords(q)
 			if nativeCommand != nil && nativeCommand(words) {
+				if local != nil && (local.phase != "" || local.audio != nil && local.audio.config != "") {
+					releaseDialog()
+				}
 				titleWait = songTitleWait{}
+				follow = followupTurn{}
 				listening, sessionUntil, closingVoiceUntil = time.Time{}, time.Time{}, time.Time{}
 				music.stop()
 				handoff = musicHandoff{}
@@ -299,7 +355,7 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				continue
 			}
 			barePlay := words == "播放" || words == "请播放"
-			modelListening := now.Before(listening)
+			modelListening := now.Before(listening) || local != nil && local.phase == "listen"
 			if now.Before(titleWait.until) && !barePlay && !(x08e && modelListening) {
 				q = pendingTitleQuery(q)
 			}
@@ -308,7 +364,7 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 			if title != "" {
 				key = "music:" + artist + ":" + title
 			}
-			if q == "" || (key == last && now.Sub(timeLast) < 2*time.Second) {
+			if q == "" || (!modelListening && key == last && now.Sub(timeLast) < 2*time.Second) {
 				continue
 			}
 			last = key
@@ -317,7 +373,9 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				fmt.Println("NATIVE_MUSIC_RELEASE")
 			}
 			if x08e && barePlay && !now.Before(listening) {
+				releaseDialog()
 				handoff = musicHandoff{}
+				follow = followupTurn{}
 				closingVoiceUntil, sessionUntil = time.Time{}, time.Time{}
 				music.stop()
 				titleWait.begin(now)
@@ -338,6 +396,13 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				}
 			}
 			if stop := roomMusicStop(q); x08e && stop != "" {
+				if local != nil {
+					if local.phase != "" {
+						sessionUntil = now.Add(5 * time.Second)
+					}
+					releaseDialog()
+				}
+				follow = followupTurn{}
 				if androidRoom {
 					fmt.Println("NATIVE_MUSIC_CLOSED")
 				}
@@ -376,6 +441,40 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 				continue
 			}
 			route, q := parseSummon(q)
+			if local != nil {
+				if route != "" || local.phase == "listen" {
+					if route == "" {
+						switch q {
+						case "退出", "结束对话", "退出大模型", "退出吧", "再见", "拜拜":
+							local.reset()
+							listening = time.Time{}
+							continue
+						}
+					}
+					// A new explicit turn owns speech until the local player hands it back.
+					listening = time.Time{}
+					sessionUntil = time.Time{}
+					handoff = musicHandoff{}
+					music.stop()
+					if local.audio != nil {
+						if err := local.audio.acquire(); err != nil {
+							log.Print("dialog native audio isolation failed: ", err)
+							local.reset()
+							continue
+						}
+					} else if gate.Mute() == nil {
+						mutedUntil = now.Add(1400 * time.Millisecond)
+					}
+					local.request(route, q, now)
+					if local.phase != "" {
+						local.nativeTurn = e.DialogID
+					}
+					continue
+				}
+				if title != "" || barePlay {
+					releaseDialog()
+				}
+			}
 			kind := "summon"
 			if title != "" && !now.Before(listening) {
 				kind, q = "music", title
@@ -420,7 +519,13 @@ func runSession(ctx context.Context, events <-chan message, endpoint, dir string
 			if muteFor > 0 && gate.Mute() == nil {
 				mutedUntil = now.Add(muteFor)
 			}
+			if kind == "summon" || kind == "question" {
+				follow.begin(now)
+			} else {
+				follow = followupTurn{}
+			}
 			if !post(kind, q, route, artist) {
+				follow = followupTurn{}
 				handoff = musicHandoff{}
 				music.stop()
 				gate.Restore()

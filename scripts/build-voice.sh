@@ -29,7 +29,7 @@ case "$kind" in
     library=libxiaoseek_ha.so
     command=./cmd/voice
     classpath="$classpath:$WEBSOCKET_JAR:$SLF4J_JAR"
-    set -- "$src"/*.java ;;
+    set -- "$src"/*.java "$root/clients/shared/android/ModelSpeechPlayer.java" ;;
   recovery)
     adapter="$root/recovery/$(basename "$module")"
     module="$root/recovery"
@@ -41,6 +41,7 @@ case "$kind" in
   *) echo 'Expected voice or recovery' >&2; exit 2 ;;
 esac
 link_model=""
+out=${XIAOSEEK_APK_OUT:-"$out"}
 if [ "$kind" = recovery ]; then link_model="-X main.model=$model"; fi
 (cd "$module" && CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 \
   CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi${api}-clang" \

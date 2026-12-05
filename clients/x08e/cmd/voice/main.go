@@ -64,7 +64,7 @@ func main() {
 	args := []string{"-T", logStart, "-v", "raw", "MICO.speech:I", "MICO.cap:I", "*:S"}
 	if x08e {
 
-		args = []string{"-T", logStart, "-v", "brief", "MICO.speech:D", "MICO.cap:I", "MICO.player:D", "XiaoSeekX08E:I", "*:S"}
+		args = []string{"-T", logStart, "-b", "main", "-b", "system", "-b", "events", "-v", "brief", "am_create_activity:I", "am_finish_activity:I", "MICO.speech:D", "MICO.cap:I", "MICO.player:D", "XiaoSeekX08E:I", "*:S"}
 	}
 	cmd := exec.CommandContext(ctx, "/system/bin/logcat", args...)
 	stdout, err := cmd.StdoutPipe()
@@ -80,6 +80,11 @@ func main() {
 			line := scan.Text()
 
 			e := devicevoice.ParseEvent(line)
+			if x08e {
+				if kind, value := roomInstruction(line); kind != "" {
+					e = devicevoice.Event{Kind: kind, Text: value}
+				}
+			}
 			if e.Kind == "" && x08e {
 				if event := x08ePlaybackEvent(line); event != "" {
 					e = devicevoice.Event{Kind: "playback", Text: event}

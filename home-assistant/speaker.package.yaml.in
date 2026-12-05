@@ -1,4 +1,10 @@
+xiaoseek_followup:
+  SELF: !secret 'xiaoseek_SELF_webhook'
 input_text:
+  SELF_model_turn:
+    name: SELF model turn
+    max: 32
+    initial: ''
   SELF_pending_question:
     name: SELF pending_question
     max: 255
@@ -52,6 +58,15 @@ automation:
         entity_id: input_text.SELF_last_voice_claim
       data:
         value: '{{ as_timestamp(now()) ~ ''|'' ~ (trigger.json.get(''text'','''')|trim|lower|sha256) }}'
+  - if:
+    - condition: template
+      value_template: "{{ trigger.json.kind in ['summon', 'question'] }}"
+    then:
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.SELF_model_turn
+      data:
+        value: "{{ trigger.json.get('request_id','') }}"
   - choose:
     - conditions:
       - condition: template
@@ -289,6 +304,9 @@ automation:
       speaker_media_entity: media_player.SELF_native
       ai_conversation_id: ''
       agent_response: {}
+      answered_followup: false
+      followup_instruction: |-
+        只有当回答最后一句确实在直接询问用户并期待用户现在作答时，才用问号结束该句，并在下一行单独输出 [[XIAOSEEK_ASK]]。陈述、客套结尾、引用、举例、反问或为了解释而自问时不要输出标记。不要为了继续对话而额外提问。
       selected_agent: '{{ ''conversation.openai_conversation'' if trigger.event.data.get(''route'',''deepseek'')
         == ''chatgpt'' else ''conversation.extended_openai_conversation'' }}'
   - if:
@@ -337,6 +355,8 @@ automation:
   - repeat:
       count: 10
       sequence:
+      - variables:
+          turn_id: "{{ states('input_text.SELF_model_turn') }}"
       - delay:
           milliseconds: 1050
       - action: media_player.media_pause
@@ -346,7 +366,7 @@ automation:
       - if:
         - condition: template
           value_template: |-
-            {{ user_text | trim in
+            {{ (not answered_followup or user_text | trim in ['退出', '退出大模型', '结束对话', '再见', '拜拜']) and user_text | trim in
                ['退出', '退出大模型', '结束', '结束对话', '再见',
                 '拜拜', '不用了', '没事', '没了', '没有', '没有了', '没问题了', '没有问题了', '好的你退出吧', '你退出吧', '退出吧', '可以退出了', '结束吧', '好了退出吧'] }}
         then:
@@ -375,7 +395,7 @@ automation:
           data:
             agent_id: '{{ selected_agent }}'
             text: '{{ (''只补答下面的原问题，只做文字回答，不执行设备操作。原问题：'' ~ user_text) if trigger.event.event_type == ''SELF_native_fallback''
-              else user_text }}'
+              else (user_text ~ ''\n\n'' ~ followup_instruction) }}'
             language: zh-CN
             conversation_id: '{{ ai_conversation_id }}'
           response_variable: agent_response
@@ -385,15 +405,19 @@ automation:
           data:
             agent_id: '{{ selected_agent }}'
             text: '{{ (''只补答下面的原问题，只做文字回答，不执行设备操作。原问题：'' ~ user_text) if trigger.event.event_type == ''SELF_native_fallback''
-              else user_text }}'
+              else (user_text ~ ''\n\n'' ~ followup_instruction) }}'
             language: zh-CN
           response_variable: agent_response
       - variables:
-          ai_speech: '{% set response = (agent_response | default({})).get(''response'', {}) %}{% set speech = response.get(''speech'',
+          raw_speech: '{% set response = (agent_response | default({})).get(''response'', {}) %}{% set speech = response.get(''speech'',
             {}).get(''plain'', {}).get(''speech'', '''') if response.get(''response_type'') != ''error'' else ''''
             %}{{ speech | striptags | replace(''*'', '''')  | trim }}'
           ai_conversation_id: '{{ (agent_response | default({}, true)).get(''conversation_id'') or ai_conversation_id
             }}'
+      - variables:
+          asks_user: "{{ (raw_speech | trim).splitlines()[-1:] == ['[[XIAOSEEK_ASK]]'] }}"
+          ai_speech: "{{ raw_speech | replace('[[XIAOSEEK_ASK]]', '') | trim }}"
+          may_follow: "{{ trigger.event.event_type != 'SELF_native_fallback' and repeat.index < 10 }}"
       - delay:
           milliseconds: '{{ [0, ((4500 if trigger.event.event_type == ''SELF_native_fallback'' else 2000) - (as_timestamp(now())
             - (query_notice_sent_at | float(0))) * 1000) | round(0,''ceil'') | int] | max }}'
@@ -404,8 +428,12 @@ automation:
           speech_chunks: '{% set text = (ai_speech | string) if ai_speech | string | length > 0 else ''大模型暂时没有返回内容，请稍后再试''
             %}{% set size = speech_chunk_limit | int %}{{ text | regex_findall(''[\s\S]{1,'' ~ ([1, size - 1] |
             max) ~ ''}[。！？；，]|[\s\S]{1,'' ~ size ~ ''}'') }}'
+      - variables:
+          final_chunk: "{{ speech_chunks[-1] }}"
+          ask_final: "{{ may_follow and asks_user and final_chunk not in speech_chunks[:-1] }}"
+          follow_result: {}
       - repeat:
-          for_each: '{{ speech_chunks }}'
+          for_each: "{{ speech_chunks[:-1] if ask_final else speech_chunks }}"
           sequence:
           - action: text.set_value
             target:
@@ -413,7 +441,19 @@ automation:
             data:
               value: '{{ repeat.item }}'
           - delay:
-              seconds: '{{ [3, ((repeat.item | string | length) / 4.5 + 2) | round(0, ''ceil'') | int] | max }}'
+              seconds: "{{ [3, ((repeat.item | string | length) / 4.5 + 2) | round(0, 'ceil') | int] | max }}"
+      - if:
+        - condition: template
+          value_template: "{{ ask_final }}"
+        then:
+        - action: xiaoseek_followup.play_final
+          data:
+            room: SELF
+            speaker: "{{ speaker_text_entity }}"
+            turn: "{{ turn_id }}"
+            answer: "{{ ai_speech }}"
+            chunk: "{{ final_chunk }}"
+          response_variable: follow_result
       - if:
         - condition: template
           value_template: '{{ trigger.event.event_type == ''SELF_native_fallback'' }}'
@@ -429,35 +469,21 @@ automation:
           data:
             value: 连续对话已达到十轮，已退出
         - stop: 连续对话达到十轮
-      - delay:
-          milliseconds: 800
-      - action: input_text.set_value
-        target:
-          entity_id: input_text.SELF_pending_question
-        data:
-          value: ''
-      - action: text.set_value
-        target:
-          entity_id: '{{ speaker_text_entity }}'
-        data:
-          value: 还有问题么
-      - delay:
-          milliseconds: 1500
       - if:
         - condition: template
-          value_template: '{{ states(''input_text.SELF_pending_question'') in ['''', ''unknown'', ''unavailable'']
-            }}'
+          value_template: "{{ not follow_result.get('listen', false) or states('input_text.SELF_model_turn') != turn_id }}"
         then:
-        - action: xiaomi_miot.xiaoai_wakeup
-          continue_on_error: true
-          data:
-            entity_id: '{{ speaker_media_entity }}'
+        - stop: 本轮无需接收回答或未确认播报结束
+      - action: xiaomi_miot.xiaoai_wakeup
+        data:
+          entity_id: '{{ speaker_media_entity }}'
       - timeout:
           seconds: 12
         continue_on_timeout: false
         wait_template: '{{ states(''input_text.SELF_pending_question'') not in ['''', ''unknown'', ''unavailable'']
           }}'
       - variables:
+          answered_followup: true
           user_text: '{{ states(''input_text.SELF_pending_question'') | trim }}'
       - action: input_text.set_value
         target:

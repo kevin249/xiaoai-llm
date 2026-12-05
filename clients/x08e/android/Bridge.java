@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.IBinder;
 import android.util.AtomicFile;
 import android.util.Log;
+import cn.xiaoseek.audio.ModelSpeechPlayer;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
@@ -23,9 +24,12 @@ import org.json.JSONObject;
 public final class Bridge extends Service {
   static final String TAG = "XiaoSeekX08E";
   static final String FOCUS_NAME = "cn.xiaoseek.x08e.music_focus";
+  static final String SPEECH_NAME = "cn.xiaoseek.x08e.model_speech";
   volatile boolean running;
   volatile Process client;
+  private RoomSkillCard skillCard;
   LocalServerSocket musicSocket;
+  ModelSpeechPlayer speech;
   Player player;
   String peerRoom;
   NativeMusicGuard nativeMusic;
@@ -67,6 +71,9 @@ public final class Bridge extends Service {
         throw e;
       }
       musicSocket = new LocalServerSocket(FOCUS_NAME);
+      speech = new ModelSpeechPlayer(SPEECH_NAME, getFilesDir(), TAG);
+      new Thread(speech, "model-speech").start();
+      skillCard = new RoomSkillCard(this);
       running = true;
       nativeMusic = new NativeMusicGuard(this);
       nativeMusic.connect();
@@ -96,6 +103,28 @@ public final class Bridge extends Service {
     old.edit().remove("volume").remove("restore").apply();
   }
 
+  // X08E firmware 787 stops its TTS track before dispatching this silent
+  // command. The client still waits for the player's actual stop notification.
+  boolean quietNativeReply(String line) {
+    final String prefix = "DIALOG_QUIET_NATIVE ";
+    if (!line.startsWith(prefix)) return false;
+    String id = line.substring(prefix.length());
+    if (!id.matches("[A-Fa-f0-9]{32}")) {
+      Log.w(TAG, "DIALOG_QUIET_FAILED " + id);
+      return true;
+    }
+    Intent intent = new Intent(this, QuietNativeReply.class);
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+    intent.putExtra("turn", id);
+    intent.putExtra("issued", android.os.SystemClock.elapsedRealtime());
+    try {
+      startActivity(intent);
+    } catch (RuntimeException e) {
+      Log.w(TAG, "DIALOG_QUIET_FAILED " + id);
+    }
+    return true;
+  }
+
   void supervise(File endpoint) {
     File binary = new File(getApplicationInfo().nativeLibraryDir, "libxiaoseek_ha.so");
     while (running) {
@@ -109,6 +138,7 @@ public final class Bridge extends Service {
                 new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(new Date()));
         pb.environment().put("X08E_MUSIC_FOCUS", FOCUS_NAME);
         pb.environment().put("XIAOSEEK_PEER_ROOM", peerRoom);
+        pb.environment().put("XIAOSEEK_SPEECH_SOCKET", SPEECH_NAME);
         child = pb.start();
         client = child;
         if (!running) child.destroy();
@@ -117,7 +147,7 @@ public final class Bridge extends Service {
                 new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8))) {
           String line;
           while ((line = r.readLine()) != null) {
-            if (!nativeMusic.command(line)) Log.i(TAG, "lx04-ha " + line);
+            if (!skillCard.handle(line) && !quietNativeReply(line) && !DialogChime.handle(line) && !nativeMusic.command(line)) Log.i(TAG, "lx04-ha " + line);
           }
         }
         child.waitFor();
@@ -171,9 +201,11 @@ public final class Bridge extends Service {
   @Override
   public void onDestroy() {
     running = false;
+    if(skillCard!=null)skillCard.cancel();
     if (nativeMusic != null) nativeMusic.close();
     Process child = client;
     if (child != null) child.destroy();
+    if (speech != null) speech.close();
     if (musicSocket != null) {
       try {
         musicSocket.close();

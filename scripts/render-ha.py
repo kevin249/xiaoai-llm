@@ -1,4 +1,4 @@
-"""Render one or two local Home Assistant packages from a deployment mapping."""
+"""Render per-speaker local Home Assistant packages from a deployment mapping."""
 import argparse
 import json
 import re
@@ -25,13 +25,11 @@ def render(config):
         raise ValueError("Choose distinct conversation agents")
     provider = checked(config["source"], r"opensubsonic--[A-Za-z0-9_-]+", "source")
     rooms = config["speakers"]
-    roles = ("speaker_a", "speaker_b") if "speaker_b" in rooms else ("speaker_a",)
-    if set(rooms) != set(roles):
-        raise ValueError("Configure speaker_a and optionally speaker_b")
-    has_peer = len(roles) == 2
-    template = re.sub(r"^# IF_PEER\n(.*?)^# END_PEER\n",
-                      lambda m: m[1] if has_peer else "", template,
-                      flags=re.MULTILINE | re.DOTALL)
+    roles = tuple(rooms)
+    if not rooms or set(roles) - {"speaker_a", "speaker_b", "speaker_c"}:
+        raise ValueError("Use speaker_a, speaker_b or speaker_c as speaker roles")
+    # A and B form the existing music pair. C uses its own conversation and player.
+    peers = {"speaker_a": "speaker_b", "speaker_b": "speaker_a"}
     domains = {"native": "media_player", "player": "media_player", "conversation": "sensor", "say": "text"}
     names = []
     endpoints = {}
@@ -42,14 +40,18 @@ def render(config):
     if len(set(names)) != len(roles) or len(set(endpoints.values())) != len(endpoints):
         raise ValueError("Each speaker and playback endpoint needs a distinct mapping")
     mapping = {**agents, **endpoints, "SPOKEN_ROOMS": "|".join(names), "opensubsonic--YOUR_INSTANCE": provider}
-    if not has_peer:
-        # A local search failure speaks on the only configured speaker.
-        mapping["text.no_peer_say"] = rooms["speaker_a"]["say"]
-    pattern = re.compile("|".join(re.escape(key) for key in mapping))
-    return {
-        role: pattern.sub(lambda m: mapping[m.group()], template.replace("SELF", role).replace("PEER", peer))
-        for role, peer in zip(roles, reversed(roles) if has_peer else ("no_peer",))
-    }
+    packages = {}
+    for role in roles:
+        peer = peers.get(role)
+        has_peer = peer in rooms
+        content = re.sub(r"^# IF_PEER\n(.*?)^# END_PEER\n",
+                         lambda m: m[1] if has_peer else "", template,
+                         flags=re.MULTILINE | re.DOTALL)
+        content = content.replace("SELF", role).replace("PEER", peer if has_peer else "no_peer")
+        replacements = {**mapping, "text.no_peer_say": rooms[role]["say"]}
+        pattern = re.compile("|".join(re.escape(key) for key in replacements))
+        packages[role] = pattern.sub(lambda m: replacements[m.group()], content)
+    return packages
 
 
 def main():

@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.IBinder;
 import android.util.AtomicFile;
 import android.util.Log;
+import cn.xiaoseek.audio.ModelSpeechPlayer;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
@@ -22,9 +23,11 @@ import org.json.JSONObject;
 public final class Bridge extends Service {
   static final String TAG = "XiaoSeekLX04";
   static final String FOCUS_NAME = "cn.xiaoseek.lx04.music_focus";
+  static final String SPEECH_NAME = "cn.xiaoseek.lx04.model_speech";
   volatile boolean running;
   volatile Process client;
   LocalServerSocket musicSocket;
+  ModelSpeechPlayer speech;
   Player player;
   String peerRoom;
   NativeMusicGuard nativeMusic;
@@ -66,6 +69,8 @@ public final class Bridge extends Service {
         throw e;
       }
       musicSocket = new LocalServerSocket(FOCUS_NAME);
+      speech = new ModelSpeechPlayer(SPEECH_NAME, getFilesDir(), TAG);
+      new Thread(speech, "model-speech").start();
       running = true;
       nativeMusic = new NativeMusicGuard(this);
       nativeMusic.connect();
@@ -92,6 +97,7 @@ public final class Bridge extends Service {
                 new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(new Date()));
         pb.environment().put("LX04_MUSIC_FOCUS", FOCUS_NAME);
         pb.environment().put("XIAOSEEK_PEER_ROOM", peerRoom);
+        pb.environment().put("XIAOSEEK_SPEECH_SOCKET", SPEECH_NAME);
         child = pb.start();
         client = child;
         if (!running) child.destroy();
@@ -157,6 +163,7 @@ public final class Bridge extends Service {
     if (nativeMusic != null) nativeMusic.close();
     Process child = client;
     if (child != null) child.destroy();
+    if (speech != null) speech.close();
     if (musicSocket != null) {
       try {
         musicSocket.close();

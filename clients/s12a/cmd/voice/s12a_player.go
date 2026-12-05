@@ -273,7 +273,7 @@ func writePCM(ctx context.Context, executable string, s *audioStream, offset *at
 				return err
 			}
 			if first {
-				emit(message{"playback", "pcm"})
+				emit(message{Kind: "playback", Text: "pcm"})
 			}
 		}
 	}

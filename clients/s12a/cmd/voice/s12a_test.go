@@ -91,7 +91,7 @@ func TestS12ASessionToWebhook(t *testing.T) {
 		runSession(ctx, events, srv.URL, t.TempDir(), testGate{}, testGate{}, true, s12aNativeCommand, "客厅")
 		close(done)
 	}()
-	query := func(q string) { events <- message{"query", q} }
+	query := func(q string) { events <- message{Kind: "query", Text: q} }
 	expect := func(kind, txt string) map[string]string {
 		t.Helper()
 		select {
@@ -110,10 +110,10 @@ func TestS12ASessionToWebhook(t *testing.T) {
 		t.Fatal(m)
 	}
 	query("召唤ChatGPT，解释月食")
-	events <- message{"speak", "还有问题么"}
+	events <- message{Kind: "speak", Text: "还有问题么"}
 	query("为什么")
 	expect("question", "为什么")
-	events <- message{"speak", "还有问题么"}
+	events <- message{Kind: "speak", Text: "还有问题么"}
 	query("关闭客厅灯")
 	query("让客厅的音箱播放听妈妈的话")
 	expect("peer_music", "听妈妈的话")

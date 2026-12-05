@@ -53,7 +53,7 @@ func main() {
 	version := flag.Bool("version", false, "print version")
 	flag.Parse()
 	if *version {
-		fmt.Println("XiaoSeek S12A 0.1.0 linux/armv7")
+		fmt.Println("XiaoSeek S12A 3.5-public.7 linux/armv7")
 		return
 	}
 	if err := runSpeaker(*configPath, *doctor); err != nil {
@@ -87,6 +87,16 @@ func runSpeaker(path string, doctor bool) error {
 		if _, err = os.Stat(instructionLog); err != nil {
 			return fmt.Errorf("speech log unavailable: %s", instructionLog)
 		}
+		if _, err := os.Stat(filepath.Join(dir, "dialog-native.json")); err == nil {
+			audio := newDialogAudio(dir)
+			_, err := audio.readGain()
+			if err != nil {
+				return fmt.Errorf("read mysoftvol: %w", err)
+			}
+			if _, err := mixer("sget", "notifyvol"); err != nil {
+				return fmt.Errorf("read notifyvol: %w", err)
+			}
+		}
 		fmt.Println("firmware tools, mixer, speech log and configuration OK")
 		return nil
 	}
@@ -100,6 +110,9 @@ func runSpeaker(path string, doctor bool) error {
 	}
 	if err = gate.Restore(); err != nil {
 		return err
+	}
+	if err = newDialogAudio(dir).restore(); err != nil {
+		return fmt.Errorf("recover native speech volume: %w", err)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
@@ -129,6 +142,7 @@ func runSpeaker(path string, doctor bool) error {
 	go watchNative(ctx, raw, emit)
 	go followVoice(ctx, instructionLog, enqueue)
 	go followVoice(ctx, eventLog, enqueue)
+	go followPlayerLog(ctx, emit)
 	if config.Sendspin != "" {
 		go playSendspin(ctx, config, emit)
 	}
@@ -179,7 +193,14 @@ func (w speakerLogWriter) Write(b []byte) (int, error) {
 }
 
 // Preserve the raw Master levels, including the balance on stereo hardware.
-type s12aVolume struct{ path string }
+type s12aVolume struct{ path, control string }
+
+func (g *s12aVolume) name() string {
+	if g.control == "" {
+		return "Master"
+	}
+	return g.control
+}
 
 type masterLevels [2]int
 
@@ -234,14 +255,14 @@ func mixer(args ...string) ([]byte, error) {
 	return exec.CommandContext(ctx, "/usr/bin/amixer", append([]string{"-c", "0"}, args...)...).Output()
 }
 func (g *s12aVolume) level() (masterLevels, error) {
-	b, err := mixer("sget", "Master")
+	b, err := mixer("sget", g.name())
 	if err != nil {
-		return masterLevels{}, fmt.Errorf("read Master: %w", err)
+		return masterLevels{}, fmt.Errorf("read %s: %w", g.name(), err)
 	}
 	return parseMaster(b)
 }
 func (g *s12aVolume) set(n masterLevels) error {
-	if _, err := mixer("sset", "Master", n.argument()); err != nil {
+	if _, err := mixer("sset", g.name(), n.argument()); err != nil {
 		return err
 	}
 	level, err := g.level()
@@ -249,7 +270,7 @@ func (g *s12aVolume) set(n masterLevels) error {
 		return err
 	}
 	if level != n {
-		return errors.New("Master readback mismatch")
+		return fmt.Errorf("%s readback mismatch", g.name())
 	}
 	return nil
 }
@@ -323,9 +344,11 @@ func parseS12A(line []byte) (message, string) {
 			ID              string `json:"id"`
 		}
 		Payload struct {
-			Received *int   `json:"received_bytes"`
-			Reason   string `json:"reason"`
-			Status   string `json:"status"`
+			Final      *bool                 `json:"is_final"`
+			Received   *int                  `json:"received_bytes"`
+			Reason     string                `json:"reason"`
+			Status     string                `json:"status"`
+			WakeupInfo struct{ Type string } `json:"wakeup_info"`
 		}
 	}
 	if json.Unmarshal(line[i:], &a) != nil {
@@ -337,17 +360,41 @@ func parseS12A(line []byte) (message, string) {
 		if e.Kind == "query" && a.Header.Dialog != "" {
 			key = a.Header.Dialog
 		}
-		return message{e.Kind, e.Text}, key
+		return message{Kind: e.Kind, Text: e.Text, DialogID: a.Header.Dialog}, key
 	}
 	var ev string
 	switch a.Header.Namespace + "." + a.Header.Name {
+	case "SpeechRecognizer.Recognize":
+		// The initial AIVS recognition event can carry its own ID as the
+		// dialog identifier before any RecognizeResult instructions arrive.
+		id := a.Header.Dialog
+		if id == "" {
+			id = a.Header.ID
+		}
+		if id != "" {
+			return message{Kind: "partial", DialogID: id}, id
+		}
+	case "SpeechRecognizer.RecognizeResult":
+		if a.Payload.Final != nil && !*a.Payload.Final && a.Header.Dialog != "" {
+			return message{Kind: "partial", DialogID: a.Header.Dialog}, a.Header.Dialog
+		}
+	case "SpeechWakeup.Wakeup":
+		if a.Payload.WakeupInfo.Type == "wakeup_real" {
+			id := a.Header.Dialog
+			if id == "" {
+				id = a.Header.ID
+			}
+			return message{Kind: "wake", DialogID: id}, id
+		}
 	case "AudioPlayer.Play":
 		ev = "preview-start"
 	case "PlaybackController.Pause", "PlaybackController.Stop":
 		ev = "preview-end"
 	case "Dialog.EnterTemporaryContinuousDialog":
 		ev = "dialog-open"
-	case "Dialog.ExitContinuousDialog", "Dialog.Finish":
+	case "Dialog.Finish":
+		return message{Kind: "finish", Text: "dialog-closed", DialogID: a.Header.Dialog}, a.Header.ID
+	case "Dialog.ExitContinuousDialog":
 		ev = "dialog-closed"
 	case "SpeechSynthesizer.SpeakStarted":
 		ev = "tts-start"
@@ -359,7 +406,7 @@ func parseS12A(line []byte) (message, string) {
 		}
 	}
 	if ev != "" {
-		return message{"playback", ev}, a.Header.ID
+		return message{Kind: "playback", Text: ev, DialogID: a.Header.Dialog}, a.Header.ID
 	}
 	return message{}, ""
 }
@@ -458,7 +505,7 @@ func followVoice(ctx context.Context, path string, emit func(message)) {
 	for {
 		cursor.poll(path, func(line []byte) {
 			m, id := parseS12A(line)
-			if m.Kind == "" || m.Text == "" {
+			if m.Kind == "" {
 				return
 			}
 			if id != "" {

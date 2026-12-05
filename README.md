@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | **日常控制** | 「小爱同学，设一个五分钟的计时器」 | **原生小爱**照常执行，闹钟、米家控制零影响 |
 | **不会就问 AI** | 「小爱同学，为什么天空是蓝色的？」 | 小爱答不上来（命中「还不会」话术）时，自动交给 **DeepSeek** 补答一次 |
-| **多轮深聊** | 「召唤 ChatGPT」/「召唤大模型」 | 进入 **ChatGPT / DeepSeek** 连续对话，可直接追问，说「关闭」退出 |
+| **多轮深聊** | 「召唤 ChatGPT」/「召唤大模型」 | 进入 **ChatGPT / DeepSeek** 连续对话。模型说完一个需要你回答的问题才自动开麦，说「关闭」退出 |
 | **跨房间点歌** | 「让展厅播放」→ 停顿几秒 → 补说歌名 | 通过 **Music Assistant + 落雪曲库** 搜歌，直接在指定房间的音箱播 |
 
 ---
@@ -73,11 +73,11 @@ flowchart TD
 
 ### 安装包下载
 
-| 机型 | 系统 | 语音客户端 (`2.8-public.1`) | 独立恢复服务 (`1.1-public.1`，可选) |
+| 机型 | 系统 | 语音客户端 | 独立恢复服务 (`1.1-public.1`，可选) |
 | --- | --- | --- | --- |
-| **小米 LX04** | Android 8.1 | [下载 APK](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-LX04.apk) | [下载恢复服务](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-LX04-Recovery.apk) |
-| **小米 X08E** | Android 9 | [下载 APK](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-X08E.apk) | [下载恢复服务](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-X08E-Recovery.apk) |
-| **小米 S12A** | LEDE ARMv7 | [下载 Linux 安装包](packages/XIAOSEEK-S12A.tar.gz) · [SHA-256](packages/SHA256SUMS) | procd 开机启动与进程恢复 |
+| **小米 LX04** | Android 8.1 | [2.9-public.1 APK](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-LX04.apk) | [下载恢复服务](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-LX04-Recovery.apk) |
+| **小米 X08E** | Android 9 | [3.5-public.1 APK](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-X08E.apk) | [下载恢复服务](https://raw.githubusercontent.com/kevin249/xiaoai-llm/main/apk/XiaoSeek-X08E-Recovery.apk) |
+| **小米 S12A** | LEDE ARMv7 | [3.5-public.7 Linux 安装包](packages/XIAOSEEK-S12A.tar.gz) · [SHA-256](packages/SHA256SUMS) | procd 开机启动与进程恢复 |
 
 > [!NOTE]
 > Android 公开包已完成构建与验签，路由与恢复服务已通过离线测试；公开版在上述两款固件上的重启恢复与播放听感仍待实机复验。
@@ -87,7 +87,7 @@ flowchart TD
 
 ## 📂 文档与源码
 
-- **设计细节**：[技术方案与时序图](docs/design.md) · [工程踩坑与问题报告](docs/report.md)
+- **设计细节**：[技术方案与时序图](docs/design.md) · [家庭记忆和语速](docs/history-and-speech-rate.md) · [工程踩坑与问题报告](docs/report.md)
 - **核心代码**：[语音客户端 (Go + Java)](clients/) · [独立恢复服务](recovery/) · [HA 自动化模板](home-assistant/speaker.package.yaml.in) · [构建脚本](scripts/build-voice.sh)
 
 ## 🙏 致谢

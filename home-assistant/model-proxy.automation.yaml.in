@@ -1,0 +1,96 @@
+alias: XiaoSeek SELF model proxy
+description: Return the entire model reply to the requesting XiaoSeek client.
+triggers:
+  - trigger: webhook
+    id: local
+    webhook_id: MODEL_WEBHOOK
+    allowed_methods: [POST]
+    local_only: true
+  - trigger: event
+    event_type: SELF_native_fallback
+    id: fallback
+  - trigger: event
+    event_type: SELF_room_close_conversation
+    id: cancel
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.id != 'local' or
+         (trigger.json is mapping and trigger.json.get('kind') == 'query'
+          and trigger.json.get('turn','') is match('^[0-9a-f]{32}$')
+          and trigger.json.get('route') in ['deepseek','chatgpt']
+          and trigger.json.get('text') is string and 0 < trigger.json.text|length <= 2000
+          and trigger.json.get('conversation','') is string and trigger.json.get('conversation','')|length <= 256) }}
+actions:
+  - if: "{{ trigger.id == 'cancel' }}"
+    then:
+      - stop: Local conversation was closed
+  - variables:
+      fallback: "{{ trigger.id == 'fallback' }}"
+      payload: "{{ trigger.event.data if trigger.id == 'fallback' else trigger.json }}"
+  - variables:
+      route: "{{ 'deepseek' if fallback else payload.route }}"
+      utterance: >-
+        {{ dict(question=payload.text | trim,
+                thread='' if fallback else payload.get('conversation',''),
+                turn=trigger.event.context.id if fallback else payload.turn) }}
+      family_enabled: "{{ is_state('binary_sensor.xiaoseek_family_memory', 'on') }}"
+      memory_result: {}
+      playback_result: {}
+  - if: "{{ not fallback }}"
+    then:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.SELF_last_voice_claim
+        data:
+          value: "{{ as_timestamp(now()) ~ '|' ~ (utterance.question|lower|sha256) }}"
+  - if: "{{ family_enabled and not fallback }}"
+    then:
+      - action: xiaoseek_memory.recall
+        continue_on_error: true
+        data: >-
+          {{ dict(room='SELF', question=utterance.question, model=route,
+                  conversation=utterance.thread,
+                  can_adjust=payload.get('audio_format') in ['wav16','native_rate']) }}
+        response_variable: memory_result
+  - variables:
+      agent: "{{ 'CHATGPT_AGENT' if route == 'chatgpt' else 'DEEPSEEK_AGENT' }}"
+      prompt: >-
+        {{ ('只补答一次，不执行设备操作。原问题：' ~ utterance.question) if fallback else
+        ((memory_result | default({},true)).get('reference','') ~ utterance.question ~ '\n\n正常回答，不要刻意追问。如果且仅如果最后一句确实在向当前用户提问并等待对方现在回答，用问号结束，并在最后另起一行单独附上 [[XIAOSEEK_ASK]]。反问、举例、引用、复述、客套结语都不要加标记。') }}
+      result: {}
+      confirmation: "{{ (memory_result | default({}, true)).get('confirmation', '') }}"
+  - if: "{{ not confirmation }}"
+    then:
+      - action: conversation.process
+        continue_on_error: true
+        data: >-
+          {{ dict(agent_id=agent, text=prompt, language='zh-CN', conversation_id=utterance.thread)
+             if utterance.thread and not family_enabled else dict(agent_id=agent, text=prompt, language='zh-CN') }}
+        response_variable: result
+  - variables:
+      response: >-
+        {{ dict(answer=(result | default({},true)).get('response',{}).get('speech',{}).get('plain',{}).get('speech','') or '',
+                thread=(utterance.thread or utterance.turn) if family_enabled else
+                  ((result | default({},true)).get('conversation_id') or utterance.thread)) }}
+      reply: "{{ dict(text=confirmation or response.answer or '大模型暂时没有返回内容。') }}"
+  - if: "{{ family_enabled and (response.answer | length > 0) }}"
+    then:
+      - action: xiaoseek_memory.remember
+        continue_on_error: true
+        data: >-
+          {{ dict(room='SELF', turn=utterance.turn, model=route, question=utterance.question,
+                  answer=response.answer, conversation=response.thread) }}
+  - if: "{{ family_enabled and not fallback and payload.get('audio_format') in ['wav16','native_rate'] }}"
+    then:
+      - action: xiaoseek_memory.playback
+        continue_on_error: true
+        data: >-
+          {{ dict(room='SELF', answer=reply.text | replace('[[XIAOSEEK_ASK]]','') | trim) }}
+        response_variable: playback_result
+  - action: NOTIFY_SERVICE
+    data: >-
+      {{ dict(message=reply.text, data=dict(turn=utterance.turn, conversation=response.thread, fallback=fallback,
+                   audio_path=(playback_result | default({},true)).get('path',''),
+                   rate_tenths=(playback_result | default({},true)).get('tenths',10))) }}
+mode: restart
